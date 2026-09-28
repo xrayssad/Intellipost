@@ -1,0 +1,133 @@
+from app.core.database import SessionLocal, engine, Base
+from app.models.institution import Institution
+from app.models.department import Department
+from app.models.user import User, UserRole
+from app.core.security import hash_password
+
+Base.metadata.drop_all(bind=engine)
+Base.metadata.create_all(bind=engine)
+
+db = SessionLocal()
+
+inst = Institution(name="Government Headquarters", address="Capital City")
+db.add(inst)
+db.flush()
+
+dept_defs = [
+    ("Finance", "Treasury, payments, votes"),
+    ("Human Resources", "Staff, leave, recruitment"),
+    ("Procurement", "Tenders and supplies"),
+    ("Legal", "Opinions and litigation"),
+    ("Administration", "Registry and circulars"),
+    ("ICT", "Systems and networks"),
+]
+depts = {}
+for name, desc in dept_defs:
+    row = Department(institution_id=inst.id, name=name, description=desc)
+    db.add(row)
+    db.flush()
+    depts[name] = row
+
+users = [
+    ("Amina Nkrumah", "admin@gov.test", "Admin@123", UserRole.super_admin, None),
+    ("Joseph Registrar", "registrar@gov.test", "Registrar@123", UserRole.registrar, None),
+    ("Grace Finance", "finance@gov.test", "Officer@123", UserRole.officer, "Finance"),
+    ("Peter Legal", "legal@gov.test", "Officer@123", UserRole.officer, "Legal"),
+    ("Fatma Auditor", "auditor@gov.test", "Auditor@123", UserRole.auditor, None),
+]
+
+for full_name, email, password, role, dept_name in users:
+    db.add(
+        User(
+            institution_id=inst.id,
+            department_id=depts[dept_name].id if dept_name else None,
+            full_name=full_name,
+            email=email,
+            password_hash=hash_password(password),
+            role=role,
+        )
+    )
+
+db.commit()
+
+
+# ------------------------------------------------------------------
+# Demo letters
+# ------------------------------------------------------------------
+from app.models.letter import Letter, LetterStatus, Urgency
+from datetime import datetime, timedelta
+
+demo_letters = [
+    {
+        "subject": "Budget approval for Q1 supplies",
+        "sender_name": "Ministry of Finance",
+        "urgency": Urgency.high,
+        "status": LetterStatus.routed,
+        "dept": "Finance",
+        "text": "Subject: Budget approval for Q1 supplies\nFrom: Ministry of Finance\nWe request approval of TZS 45,000,000 for Q1 office supplies.",
+    },
+    {
+        "subject": "Request for annual leave",
+        "sender_name": "Jane Mwangi",
+        "urgency": Urgency.normal,
+        "status": LetterStatus.pending_review,
+        "dept": None,
+        "text": "Subject: Request for annual leave\nFrom: Jane Mwangi\nI request 14 days leave starting 1st December.",
+    },
+    {
+        "subject": "Tender for ICT equipment",
+        "sender_name": "Procurement Unit",
+        "urgency": Urgency.normal,
+        "status": LetterStatus.routed,
+        "dept": "Procurement",
+        "text": "Subject: Tender for ICT equipment\nFrom: Procurement Unit\nBids open for laptops and network switches.",
+    },
+    {
+        "subject": "Court case update — Civil Suit 234/2024",
+        "sender_name": "Attorney General",
+        "urgency": Urgency.critical,
+        "status": LetterStatus.in_review,
+        "dept": "Legal",
+        "text": "Subject: Court case update\nFrom: Attorney General\nHearing scheduled for next Monday.",
+    },
+    {
+        "subject": "Network downtime report",
+        "sender_name": "ICT Department",
+        "urgency": Urgency.high,
+        "status": LetterStatus.actioned,
+        "dept": "ICT",
+        "text": "Subject: Network downtime report\nFrom: ICT Department\nSummary of last week's outage.",
+    },
+]
+
+registrar = db.query(User).filter(User.email == "registrar@gov.test").first()
+
+for i, d in enumerate(demo_letters):
+    ref = f"IP-2026{datetime.now().strftime('%m%d')}-{i+1:04d}"
+    lt = Letter(
+        institution_id=inst.id,
+        uploaded_by=registrar.id if registrar else None,
+        reference_number=ref,
+        original_filename=f"letter_{i+1}.pdf",
+        file_path=f"uploads/{ref}.pdf",
+        extracted_text=d["text"],
+        sender_name=d["sender_name"],
+        subject=d["subject"],
+        urgency=d["urgency"],
+        status=d["status"],
+        suggested_department_id=depts[d["dept"]].id if d["dept"] else None,
+        confirmed_department_id=depts[d["dept"]].id if d["dept"] else None,
+        ai_confidence_score=0.78 + i * 0.03,
+        created_at=datetime.now() - timedelta(days=i),
+    )
+    db.add(lt)
+
+db.commit()
+db.close()
+print("Seed OK")
+
+print("registrar@gov.test / Registrar@123")
+print("finance@gov.test / Officer@123")
+print("legal@gov.test / Officer@123")
+print("admin@gov.test / Admin@123")
+print("auditor@gov.test / Auditor@123")

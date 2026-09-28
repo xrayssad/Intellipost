@@ -1,0 +1,385 @@
+from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Form
+from sqlalchemy.orm import Session
+from typing import Optional, List
+import os, uuid
+from datetime import datetime
+
+from app.core.database import get_db
+from app.core.config import settings
+from app.core.security import get_current_user
+from app.models.letter import Letter, LetterStatus, Urgency
+from app.models.department import Department
+from app.models.user import User, UserRole
+from app.models.logs import RoutingLog, AuditLog
+from app.services.ocr import extract_text
+from app.services.ai_router import analyze_letter
+from app.services.notification_service import notify, notify_department_officers
+
+router = APIRouter(prefix="/letters", tags=["Letters"])
+os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
+
+def _dept_name(db: Session, dept_id: Optional[int]) -> Optional[str]:
+    if not dept_id:
+        return None
+    d = db.query(Department).filter(Department.id == dept_id).first()
+    return d.name if d else None
+
+def _out(db: Session, letter: Letter) -> dict:
+    return {
+        "id": letter.id,
+        "reference_number": letter.reference_number,
+        "original_filename": letter.original_filename,
+        "file_path": letter.file_path,
+        "extracted_text": letter.extracted_text,
+        "sender_name": letter.sender_name,
+        "subject": letter.subject,
+        "urgency": letter.urgency.value if letter.urgency else "normal",
+        "status": letter.status.value if letter.status else "uploaded",
+        "suggested_department_id": letter.suggested_department_id,
+        "confirmed_department_id": letter.confirmed_department_id,
+        "assigned_officer_id": letter.assigned_officer_id,
+        "ai_confidence_score": letter.ai_confidence_score,
+        "requires_human_check": letter.requires_human_check,
+        "created_at": letter.created_at,
+        "routed_at": letter.routed_at,
+        "closed_at": letter.closed_at,
+        "suggested_department": _dept_name(db, letter.suggested_department_id),
+        "confirmed_department": _dept_name(db, letter.confirmed_department_id),
+    }
+
+def audit(db, user, action, letter_id, meta=None):
+    db.add(AuditLog(entity_type="letter", entity_id=letter_id, action=action, actor_id=user.id if user else None, metadata_json=meta))
+
+@router.post("/upload")
+async def upload_letter(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    allowed = [".pdf", ".jpg", ".jpeg", ".png", ".tiff", ".bmp"]
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in allowed:
+        raise HTTPException(400, "File type not allowed")
+    ref = f"IP-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:8].upper()}"
+    filename = f"{ref}{ext}"
+    path = os.path.join(settings.UPLOAD_DIR, filename)
+    with open(path, "wb") as f:
+        f.write(await file.read())
+    text = extract_text(path)
+    letter = Letter(
+        institution_id=user.institution_id,
+        uploaded_by=user.id,
+        reference_number=ref,
+        original_filename=file.filename,
+        file_path=path,
+        extracted_text=text,
+        status=LetterStatus.pending_review,
+        requires_human_check=True,
+    )
+    db.add(letter)
+    db.commit()
+    db.refresh(letter)
+    audit(db, user, "upload_ocr", letter.id, {"filename": file.filename})
+    db.commit()
+    return _out(db, letter)
+
+@router.post("/{letter_id}/classify")
+def classify(letter_id: int, extracted_text: Optional[str] = Form(None), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    if extracted_text is not None:
+        letter.extracted_text = extracted_text
+    ai = analyze_letter(letter.extracted_text or "")
+    dept = db.query(Department).filter(Department.institution_id == user.institution_id, Department.name == ai["suggested_department"]).first()
+    letter.sender_name = ai["sender"]
+    letter.subject = ai["subject"]
+    try:
+        letter.urgency = Urgency(ai["urgency"])
+    except Exception:
+        letter.urgency = Urgency.normal
+    letter.suggested_department_id = dept.id if dept else None
+    letter.ai_confidence_score = float(ai["confidence"])
+    letter.status = LetterStatus.pending_review
+    db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.suggested_department_id, action="ai_suggested", actor_id=user.id))
+    audit(db, user, "classify", letter.id, ai)
+    db.commit()
+    db.refresh(letter)
+    return _out(db, letter)
+
+@router.post("/{letter_id}/route")
+def route_letter(
+    letter_id: int,
+    department_id: int = Form(...),
+    reason: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    dept = db.query(Department).filter(Department.id == department_id).first()
+    if not dept:
+        raise HTTPException(400, "Department not found")
+    action = "registrar_confirmed" if letter.suggested_department_id == department_id else "overridden"
+    letter.confirmed_department_id = department_id
+    letter.status = LetterStatus.routed
+    letter.routed_at = datetime.utcnow()
+    officer = db.query(User).filter(User.department_id == department_id, User.role == "officer").first()
+    if officer:
+        letter.assigned_officer_id = officer.id
+    db.add(RoutingLog(letter_id=letter.id, to_department_id=department_id, action=action, actor_id=user.id, reason=reason))
+    audit(db, user, "route", letter.id, {"department_id": department_id, "action": action})
+    if officer:
+        notify(
+            db,
+            officer.id,
+            f"New letter routed to {dept.name}",
+            f"{letter.subject or letter.reference_number} requires your attention.",
+            letter_id=letter.id,
+            link=f"/letters/{letter.id}",
+        )
+    db.commit()
+    db.refresh(letter)
+    return _out(db, letter)
+
+@router.patch("/{letter_id}/status")
+def update_status(letter_id: int, status: str = Form(...), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    try:
+        letter.status = LetterStatus(status)
+    except Exception:
+        raise HTTPException(400, "Invalid status")
+    if letter.status == LetterStatus.closed:
+        letter.closed_at = datetime.utcnow()
+    audit(db, user, "status_change", letter.id, {"status": status})
+    if letter.uploaded_by and letter.uploaded_by != user.id:
+        notify(
+            db,
+            letter.uploaded_by,
+            f"Letter {letter.reference_number} updated",
+            f"Status changed to {status}.",
+            letter_id=letter.id,
+            link=f"/letters/{letter.id}",
+        )
+    db.commit()
+    db.refresh(letter)
+    return _out(db, letter)
+
+@router.get("/")
+def list_letters(
+    status: Optional[str] = None,
+    department_id: Optional[int] = None,
+    urgency: Optional[str] = None,
+    q: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    query = db.query(Letter).filter(Letter.institution_id == user.institution_id)
+    if user.role.value == "officer" and user.department_id:
+        query = query.filter(Letter.confirmed_department_id == user.department_id)
+    if status:
+        query = query.filter(Letter.status == status)
+    if department_id:
+        query = query.filter(
+            (Letter.confirmed_department_id == department_id)
+            | (Letter.suggested_department_id == department_id)
+        )
+    if urgency:
+        query = query.filter(Letter.urgency == urgency)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            (Letter.subject.ilike(like))
+            | (Letter.extracted_text.ilike(like))
+            | (Letter.reference_number.ilike(like))
+            | (Letter.sender_name.ilike(like))
+        )
+    rows = (
+        query.order_by(Letter.created_at.desc()).offset(skip).limit(limit).all()
+    )
+    return [_out(db, r) for r in rows]
+
+
+@router.get("/{letter_id}")
+def get_letter(letter_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    return _out(db, letter)
+
+
+@router.post("/{letter_id}/reroute")
+def reroute_letter(
+    letter_id: int,
+    department_id: int = Form(...),
+    reason: str = Form(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """FR-4.5: Re-route a misrouted letter; reason is required and logged."""
+    if user.role.value not in ("registrar", "super_admin"):
+        raise HTTPException(403, "Only registrar or admin can re-route")
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    if letter.status.value not in ("routed", "in_review", "actioned", "pending_review"):
+        raise HTTPException(400, f"Cannot re-route letter in status {letter.status.value}")
+    dept = db.query(Department).filter(Department.id == department_id).first()
+    if not dept:
+        raise HTTPException(400, "Department not found")
+    if not reason or not reason.strip():
+        raise HTTPException(400, "Reason is required for re-route")
+
+    from_dept = letter.confirmed_department_id or letter.suggested_department_id
+    letter.confirmed_department_id = department_id
+    letter.status = LetterStatus.routed
+    letter.routed_at = datetime.utcnow()
+    officer = (
+        db.query(User)
+        .filter(User.department_id == department_id, User.role == UserRole.officer)
+        .first()
+    )
+    letter.assigned_officer_id = officer.id if officer else None
+
+    db.add(
+        RoutingLog(
+            letter_id=letter.id,
+            from_department_id=from_dept,
+            to_department_id=department_id,
+            action="re_routed",
+            actor_id=user.id,
+            reason=reason.strip(),
+        )
+    )
+    audit(
+        db,
+        user,
+        "re_route",
+        letter.id,
+        {
+            "from_department_id": from_dept,
+            "to_department_id": department_id,
+            "reason": reason.strip(),
+        },
+    )
+
+    # Notify new department officers if helper exists
+    
+    officer = (
+        db.query(User)
+        .filter(User.department_id == department_id, User.role == "officer")
+        .first()
+    )
+    letter.assigned_officer_id = officer.id if officer else None
+
+    try:
+        from app.services.notification_service import notify_department_officers
+        notify_department_officers(
+            db,
+            department_id,
+            title="Letter re-routed to your department",
+            body=f"Letter {letter.reference_number} was re-routed to your department. Reason: {reason.strip()}",
+            letter_id=letter.id,
+            link=f"/letters/{letter.id}",
+        )
+    except Exception as e:
+        print(f"[reroute] notify skipped: {e}")
+
+    db.commit()
+    db.refresh(letter)
+    return _out(db, letter)
+
+# ------------------------------------------------------------------
+# Letter responses (officer actions)
+# ------------------------------------------------------------------
+from app.models.letter_response import LetterResponse
+
+@router.post("/{letter_id}/response")
+async def add_response(
+    letter_id: int,
+    response_text: str = Form(""),
+    file: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+
+    attachment_path = None
+    attachment_name = None
+    if file and file.filename:
+        ext = os.path.splitext(file.filename)[1].lower()
+        fname = f"resp-{letter.reference_number}-{str(uuid.uuid4())[:6]}{ext}"
+        path = os.path.join(settings.UPLOAD_DIR, fname)
+        with open(path, "wb") as f:
+            f.write(await file.read())
+        attachment_path = path
+        attachment_name = file.filename
+
+    resp = LetterResponse(
+        letter_id=letter_id,
+        responded_by=user.id,
+        response_text=response_text or None,
+        attachment_path=attachment_path,
+        attachment_name=attachment_name,
+    )
+    db.add(resp)
+
+    audit(db, user, "response_added", letter_id, {
+        "text": (response_text or "")[:100],
+        "file": attachment_name,
+    })
+
+    # Notify original uploader
+    if letter.uploaded_by and letter.uploaded_by != user.id:
+        notify(
+            db,
+            letter.uploaded_by,
+            f"Response added to {letter.reference_number}",
+            response_text[:120] if response_text else "Attachment added.",
+            letter_id=letter.id,
+            link=f"/letters/{letter.id}",
+        )
+
+    db.commit()
+    db.refresh(resp)
+
+    return {
+        "id": resp.id,
+        "letter_id": resp.letter_id,
+        "response_text": resp.response_text,
+        "attachment_name": resp.attachment_name,
+        "attachment_path": resp.attachment_path,
+        "created_at": resp.created_at,
+    }
+
+
+@router.get("/{letter_id}/responses")
+def list_responses(
+    letter_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rows = (
+        db.query(LetterResponse)
+        .filter(LetterResponse.letter_id == letter_id)
+        .order_by(LetterResponse.created_at.asc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "response_text": r.response_text,
+            "attachment_name": r.attachment_name,
+            "attachment_path": r.attachment_path,
+            "responded_by": r.responded_by,
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]

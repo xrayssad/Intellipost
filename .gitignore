@@ -1,0 +1,54 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.env
+.env.local
+*.db
+uploads/*
+!uploads/.gitkeep
+
+# Node
+node_modules/
+.next/
+out/
+dist/
+npm-debug.log*
+.env*.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+.cursor/
+
+# Misc
+*.log
+.coverage
+htmlcov/
+
+# Large models / datasets
+Model/
+*.zip
+*.pkl
+*.pt
+*.pth
+*.onnx
+*.joblib
+*.h5
+*.bin
+*.safetensors
+
+# Already common
+venv/
+node_modules/
+.next/
+.env
+.env.local
+uploads/*
+!uploads/.gitkeep
