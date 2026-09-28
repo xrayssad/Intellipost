@@ -40,3 +40,9 @@ class LetterResponse(LetterBase):
 
     class Config:
         from_attributes = True
+
+    original_language = Column(String(20), nullable=True)
+    summary = Column(Text, nullable=True)
+    sla_deadline = Column(DateTime(timezone=True), nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    last_decision_by = Column(Integer, ForeignKey("users.id"), nullable=True)

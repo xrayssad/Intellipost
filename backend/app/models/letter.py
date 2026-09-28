@@ -37,6 +37,12 @@ class Letter(Base):
     assigned_officer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     ai_confidence_score = Column(Float, nullable=True)
     requires_human_check = Column(Boolean, default=True)
+
+    original_language = Column(String(20), nullable=True)
+    summary = Column(Text, nullable=True)
+    sla_deadline = Column(DateTime(timezone=True), nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    last_decision_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     routed_at = Column(DateTime(timezone=True), nullable=True)

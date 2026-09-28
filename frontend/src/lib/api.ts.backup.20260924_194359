@@ -1,0 +1,47 @@
+import axios from "axios";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+
+export const api = axios.create({ baseURL: API_BASE });
+
+api.interceptors.request.use((config) => {
+  if (typeof window !== "undefined") {
+    const t = localStorage.getItem("intellipost.token");
+    if (t) config.headers.Authorization = `Bearer ${t}`;
+  }
+  return config;
+});
+
+export const authApi = {
+  login: (email: string, password: string) => api.post("/auth/login", { email, password }),
+  me: () => api.get("/auth/me"),
+};
+
+export const letterApi = {
+  upload: (formData: FormData) =>
+    api.post("/letters/upload", formData, { headers: { "Content-Type": "multipart/form-data" } }),
+  list: (params?: { status?: string; department_id?: number }) => api.get("/letters/", { params }),
+  get: (id: number) => api.get(`/letters/${id}`),
+  classify: (id: number, extracted_text: string) => {
+    const fd = new FormData();
+    fd.append("extracted_text", extracted_text);
+    return api.post(`/letters/${id}/classify`, fd);
+  },
+  route: (id: number, department_id: number, reason?: string) => {
+    const fd = new FormData();
+    fd.append("department_id", String(department_id));
+    if (reason) fd.append("reason", reason);
+    return api.post(`/letters/${id}/route`, fd);
+  },
+  setStatus: (id: number, status: string) => {
+    const fd = new FormData();
+    fd.append("status", status);
+    return api.patch(`/letters/${id}/status`, fd);
+  },
+};
+
+export const orgApi = {
+  departments: () => api.get("/departments"),
+  analytics: () => api.get("/analytics/summary"),
+  audit: () => api.get("/audit-log"),
+};

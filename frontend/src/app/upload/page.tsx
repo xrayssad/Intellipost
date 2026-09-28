@@ -1,0 +1,174 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { FileUp } from "lucide-react";
+import MainLayout from "@/components/layout/MainLayout";
+import { AppIcon } from "@/components/ui/AppIcon";
+import { letterApi, orgApi } from "@/lib/api";
+import { Letter } from "@/types/letter";
+import { getErrorMessage } from "@/types/api";
+
+export default function UploadPage() {
+  const [file, setFile] = useState<File | null>(null);
+  const [letter, setLetter] = useState<Letter | null>(null);
+  const [text, setText] = useState("");
+  const [depts, setDepts] = useState<{ id: number; name: string }[]>([]);
+  const [deptId, setDeptId] = useState<number | "">("");
+  const [loading, setLoading] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    orgApi
+      .departments()
+      .then((r) => setDepts(r.data))
+      .catch(() => {});
+  }, []);
+
+  async function doUpload() {
+    if (!file) return setError("Choose a PDF or image first.");
+    setLoading("ocr");
+    setError("");
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const { data } = await letterApi.upload(fd);
+      setLetter(data);
+      setText(data.extracted_text || "");
+    } catch (e: unknown) {
+      setError(
+        getErrorMessage(
+          e,
+          "Upload failed — sign in again if the token expired."
+        )
+      );
+    } finally {
+      setLoading("");
+    }
+  }
+
+  async function doClassify() {
+    if (!letter) return;
+    setLoading("ai");
+    try {
+      const { data } = await letterApi.classify(letter.id, text);
+      setLetter(data);
+      if (data.suggested_department_id)
+        setDeptId(data.suggested_department_id);
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, "Classification failed"));
+    } finally {
+      setLoading("");
+    }
+  }
+
+  async function doRoute() {
+    if (!letter || !deptId) return setError("Select a department.");
+    setLoading("route");
+    try {
+      const { data } = await letterApi.route(letter.id, Number(deptId));
+      setLetter(data);
+    } catch (e: unknown) {
+      setError(getErrorMessage(e, "Routing failed"));
+    } finally {
+      setLoading("");
+    }
+  }
+
+  return (
+    <MainLayout
+      title="Upload letter"
+      subtitle="UC-1: OCR → confirm text → classify → route"
+    >
+      <div className="mx-auto max-w-3xl space-y-5">
+        <section className="rounded-xl border bg-white p-6">
+          <label className="flex cursor-pointer flex-col items-center rounded-lg border border-dashed px-4 py-8">
+            <AppIcon icon={FileUp} size={28} />
+            <p className="mt-3 text-sm font-medium">
+              {file ? file.name : "PDF, JPG or PNG"}
+            </p>
+            <input
+              type="file"
+              className="hidden"
+              accept=".pdf,.jpg,.jpeg,.png"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+          </label>
+          <button
+            onClick={doUpload}
+            disabled={!!loading}
+            className="mt-4 min-h-11 w-full rounded-lg bg-[#36A372] font-medium text-white"
+          >
+            {loading === "ocr" ? "Extracting text…" : "1. Upload & extract (OCR)"}
+          </button>
+        </section>
+
+        {letter && (
+          <section className="rounded-xl border bg-white p-6">
+            <p className="ref-id text-sm text-[#36A372]">
+              {letter.reference_number}
+            </p>
+            <h3 className="font-display mt-2">2. Confirm extracted text</h3>
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={8}
+              className="mt-3 w-full rounded-lg border p-3 text-sm"
+            />
+            <button
+              onClick={doClassify}
+              disabled={!!loading}
+              className="mt-4 min-h-11 w-full rounded-lg border border-[#36A372] font-medium text-[#36A372]"
+            >
+              {loading === "ai" ? "Classifying…" : "3. Run AI classification"}
+            </button>
+          </section>
+        )}
+
+        {letter?.ai_confidence_score != null && (
+          <section className="rounded-xl border bg-white p-6">
+            <h3 className="font-display">4. Confirm routing</h3>
+            <p className="mt-2 text-sm text-gray-600">
+              Subject: {letter.subject} · Sender: {letter.sender_name} · Urgency:{" "}
+              {letter.urgency} · Confidence:{" "}
+              {Math.round((letter.ai_confidence_score || 0) * 100)}%
+            </p>
+            <label className="mt-4 block text-sm font-medium">
+              Department
+              <select
+                value={deptId}
+                onChange={(e) => setDeptId(Number(e.target.value))}
+                className="mt-1 min-h-11 w-full rounded-lg border px-3 text-sm"
+              >
+                <option value="">Select…</option>
+                {depts.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                    {d.id === letter.suggested_department_id
+                      ? " (AI suggestion)"
+                      : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {letter.status === "routed" ? (
+              <p className="mt-4 text-sm font-medium">
+                Routed to {letter.confirmed_department}.
+              </p>
+            ) : (
+              <button
+                onClick={doRoute}
+                disabled={!!loading}
+                className="mt-4 min-h-11 w-full rounded-lg bg-[#36A372] font-medium text-white"
+              >
+                {loading === "route"
+                  ? "Routing…"
+                  : "Accept / override and route"}
+              </button>
+            )}
+          </section>
+        )}
+        {error ? <p className="text-sm">{error}</p> : null}
+      </div>
+    </MainLayout>
+  );
+}
