@@ -128,6 +128,11 @@ export const letterApi = {
 
   responses: (id: number) => api.get(`/letters/${id}/responses`),
 
+  responseFile: (letterId: number, responseId: number) =>
+    api.get(`/letters/${letterId}/responses/${responseId}/file`, {
+      responseType: "blob",
+    }),
+
   addResponse: (
     id: number,
     data: { response_text?: string; file?: File },
@@ -185,6 +190,15 @@ export const auditApi = {
   },
   timeline: (letterId: number) =>
     api.get(`/audit/letters/${letterId}/timeline`),
+  exportCsv: async () => {
+    const res = await api.get("/audit/export", { responseType: "blob" });
+    const url = URL.createObjectURL(res.data);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "audit-log.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export const adminApi = {

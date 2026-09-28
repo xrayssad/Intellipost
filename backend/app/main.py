@@ -1,10 +1,11 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.core.database import engine, Base
+from app.core.database import engine, Base, ensure_letter_columns
 from app.models import Institution, Department, User, Letter, RoutingLog, AuditLog, Notification  # noqa
 from app.routers import letters, auth, org, analytics, admin, notifications, audit
 
 Base.metadata.create_all(bind=engine)
+ensure_letter_columns()
 
 app = FastAPI(title="IntelliPost API", version="1.0.0")
 app.add_middleware(

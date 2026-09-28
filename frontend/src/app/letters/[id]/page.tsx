@@ -168,7 +168,38 @@ export default function LetterDetailPage() {
                 label="Status"
                 value={letter.status.replace("_", " ")}
               />
+              <InfoRow
+                label="Language"
+                value={letter.original_language || "—"}
+              />
+              <InfoRow
+                label="SLA deadline"
+                value={letter.sla_deadline ? formatDate(letter.sla_deadline) : "—"}
+              />
             </div>
+            {letter.summary ? (
+              <p className="mt-4 text-sm text-gray-800">{letter.summary}</p>
+            ) : null}
+            {letter.requires_human_check ||
+            (letter.ai_confidence_score != null &&
+              letter.ai_confidence_score < 0.8) ? (
+              <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
+                Human review required. AI suggests; a registrar confirms.
+              </p>
+            ) : null}
+            {letter.routing_reason_sw || letter.routing_reason_en ? (
+              <div className="mt-4 rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                  Sababu za usambazaji
+                </p>
+                <p className="mt-1">
+                  {letter.routing_reason_sw || letter.routing_reason_en}
+                </p>
+                {letter.routing_reason_en && letter.routing_reason_sw ? (
+                  <p className="mt-2 text-gray-600">{letter.routing_reason_en}</p>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <div className="rounded-xl border border-gray-200 bg-white p-6">

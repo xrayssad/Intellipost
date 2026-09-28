@@ -18,10 +18,16 @@ export interface Letter {
   closed_at?: string;
   suggested_department?: string;
   confirmed_department?: string;
+  original_language?: string;
+  summary?: string;
+  sla_deadline?: string;
+  routing_reason_sw?: string;
+  routing_reason_en?: string;
+  classification_engine?: string;
 
   /* Aliases za nyuma-compatible (frontend inazitumia) */
   sender?: string;
-  confidence_score?: string;
+  confidence_score?: string | number;
   suggested_recipient?: string;
   final_department?: string;
   final_recipient?: string;

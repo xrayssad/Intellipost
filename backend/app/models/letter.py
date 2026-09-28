@@ -40,6 +40,9 @@ class Letter(Base):
 
     original_language = Column(String(20), nullable=True)
     summary = Column(Text, nullable=True)
+    routing_reason_sw = Column(Text, nullable=True)
+    routing_reason_en = Column(Text, nullable=True)
+    classification_engine = Column(String(32), nullable=True)
     sla_deadline = Column(DateTime(timezone=True), nullable=True)
     rejection_reason = Column(Text, nullable=True)
     last_decision_by = Column(Integer, ForeignKey("users.id"), nullable=True)

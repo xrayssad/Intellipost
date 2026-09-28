@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Form
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import Optional, List
 import os, uuid
@@ -8,6 +9,7 @@ from app.core.config import settings
 from app.core.security import get_current_user
 from app.models.letter import Letter, LetterStatus, Urgency
 from app.models.department import Department
+from app.models.institution import Institution
 from app.models.user import User, UserRole
 from app.models.logs import RoutingLog, AuditLog
 from app.services.ocr import extract_text
@@ -46,7 +48,7 @@ def _dept_name(db: Session, dept_id: Optional[int]) -> Optional[str]:
     return d.name if d else None
 
 def _out(db: Session, letter: Letter) -> dict:
-    return {'id': letter.id, 'reference_number': letter.reference_number, 'original_filename': letter.original_filename, 'file_path': letter.file_path, 'extracted_text': letter.extracted_text, 'sender_name': letter.sender_name, 'subject': letter.subject, 'urgency': letter.urgency.value if letter.urgency else 'normal', 'status': letter.status.value if letter.status else 'uploaded', 'suggested_department_id': letter.suggested_department_id, 'confirmed_department_id': letter.confirmed_department_id, 'assigned_officer_id': letter.assigned_officer_id, 'ai_confidence_score': letter.ai_confidence_score, 'requires_human_check': letter.requires_human_check, 'created_at': letter.created_at, 'routed_at': letter.routed_at, 'closed_at': letter.closed_at, 'suggested_department': _dept_name(db, letter.suggested_department_id), 'confirmed_department': _dept_name(db, letter.confirmed_department_id), 'tracking_id': letter.reference_number, 'sender': letter.sender_name, 'original_language': getattr(letter, 'original_language', None), 'summary': getattr(letter, 'summary', None), 'sla_deadline': letter.sla_deadline.isoformat() if getattr(letter, 'sla_deadline', None) else None, 'rejection_reason': getattr(letter, 'rejection_reason', None), 'confidence_score': int(round((letter.ai_confidence_score or 0) * 100))}
+    return {'id': letter.id, 'reference_number': letter.reference_number, 'original_filename': letter.original_filename, 'file_path': letter.file_path, 'extracted_text': letter.extracted_text, 'sender_name': letter.sender_name, 'subject': letter.subject, 'urgency': letter.urgency.value if letter.urgency else 'normal', 'status': letter.status.value if letter.status else 'uploaded', 'suggested_department_id': letter.suggested_department_id, 'confirmed_department_id': letter.confirmed_department_id, 'assigned_officer_id': letter.assigned_officer_id, 'ai_confidence_score': letter.ai_confidence_score, 'requires_human_check': letter.requires_human_check, 'created_at': letter.created_at, 'routed_at': letter.routed_at, 'closed_at': letter.closed_at, 'suggested_department': _dept_name(db, letter.suggested_department_id), 'confirmed_department': _dept_name(db, letter.confirmed_department_id), 'tracking_id': letter.reference_number, 'sender': letter.sender_name, 'original_language': getattr(letter, 'original_language', None), 'summary': getattr(letter, 'summary', None), 'sla_deadline': letter.sla_deadline.isoformat() if getattr(letter, 'sla_deadline', None) else None, 'rejection_reason': getattr(letter, 'rejection_reason', None), 'confidence_score': int(round((letter.ai_confidence_score or 0) * 100)), 'routing_reason_sw': getattr(letter, 'routing_reason_sw', None), 'routing_reason_en': getattr(letter, 'routing_reason_en', None), 'classification_engine': getattr(letter, 'classification_engine', None)}
 
 def audit(db, user, action, letter_id, meta=None):
     db.add(AuditLog(entity_type='letter', entity_id=letter_id, action=action, actor_id=user.id if user else None, metadata_json=meta))
@@ -78,8 +80,13 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
         raise HTTPException(404, 'Letter not found')
     if extracted_text is not None:
         letter.extracted_text = extracted_text
-    ai = analyze_letter(letter.extracted_text or '')
-    dept = db.query(Department).filter(Department.institution_id == user.institution_id, Department.name == ai['suggested_department']).first()
+    dept_rows = db.query(Department).filter(Department.institution_id == user.institution_id).all()
+    inst = db.query(Institution).filter(Institution.id == user.institution_id).first()
+    ai = analyze_letter(letter.extracted_text or '', departments=[{'id': d.id, 'name': d.name, 'description': d.description} for d in dept_rows], ministry={'id': inst.id, 'name': inst.name} if inst else None)
+    allowed = {d.id: d for d in dept_rows}
+    dept = allowed.get(ai.get('suggested_department_id'))
+    if dept is None and ai.get('suggested_department'):
+        dept = next((d for d in dept_rows if d.name == ai['suggested_department']), None)
     letter.sender_name = ai['sender']
     letter.subject = ai['subject']
     try:
@@ -87,11 +94,13 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
     except Exception:
         letter.urgency = Urgency.normal
     letter.suggested_department_id = dept.id if dept else None
-    letter.original_language = _detect_language(letter.extracted_text or '')
-    letter.summary = _make_summary(letter.extracted_text or '')
-    if letter.ai_confidence_score is not None:
-        letter.requires_human_check = (letter.ai_confidence_score or 0) < 0.8
+    letter.original_language = ai.get('language') or _detect_language(letter.extracted_text or '')
+    letter.summary = ai.get('summary') or _make_summary(letter.extracted_text or '')
+    letter.routing_reason_sw = ai.get('routing_reason_sw')
+    letter.routing_reason_en = ai.get('routing_reason_en')
+    letter.classification_engine = ai.get('engine')
     letter.ai_confidence_score = float(ai['confidence'])
+    letter.requires_human_check = True
     letter.status = LetterStatus.pending_review
     db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.suggested_department_id, action='ai_suggested', actor_id=user.id))
     audit(db, user, 'classify', letter.id, ai)
@@ -233,6 +242,17 @@ async def add_response(letter_id: int, response_text: str=Form(''), file: Option
 def list_responses(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
     rows = db.query(LetterResponse).filter(LetterResponse.letter_id == letter_id).order_by(LetterResponse.created_at.asc()).all()
     return [{'id': r.id, 'response_text': r.response_text, 'attachment_name': r.attachment_name, 'attachment_path': r.attachment_path, 'responded_by': r.responded_by, 'created_at': r.created_at} for r in rows]
+
+@router.get('/{letter_id}/responses/{response_id}/file')
+def download_response_file(letter_id: int, response_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    row = db.query(LetterResponse).filter(LetterResponse.id == response_id, LetterResponse.letter_id == letter_id).first()
+    if not row or not row.attachment_path:
+        raise HTTPException(404, 'File not found')
+    base = os.path.realpath(settings.UPLOAD_DIR)
+    target = os.path.realpath(row.attachment_path)
+    if os.path.commonpath([base, target]) != base or not os.path.isfile(target):
+        raise HTTPException(404, 'File not found')
+    return FileResponse(target, filename=row.attachment_name or os.path.basename(target))
 
 @router.post('/{letter_id}/approve')
 def approve_letter(letter_id: int, comment: str=Form(''), db: Session=Depends(get_db), user: User=Depends(get_current_user)):

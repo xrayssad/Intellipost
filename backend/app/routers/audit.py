@@ -17,6 +17,65 @@ def _require_auditor(user: User):
         raise HTTPException(403, "Auditor or Super Admin only")
 
 
+def describe_event(action: str, metadata: Optional[dict], dept_names: Optional[dict] = None) -> str:
+    """One readable line. The raw classification JSON stays out of the log."""
+    meta = metadata or {}
+    names = dept_names or {}
+
+    def text(key: str) -> str:
+        value = meta.get(key)
+        if value is None or value == "":
+            return ""
+        return str(value)
+
+    def dept(key: str) -> str:
+        raw = meta.get(key)
+        if raw is None or raw == "":
+            return ""
+        try:
+            number = int(raw)
+        except (TypeError, ValueError):
+            return str(raw)
+        return names.get(number, f"department #{number}")
+
+    if action == "upload_ocr":
+        return f"Uploaded {text('filename') or 'a letter'}"
+    if action == "classify":
+        suggested = text("suggested_department") or "no department"
+        confidence = meta.get("confidence")
+        if isinstance(confidence, (int, float)):
+            return f"Suggested {suggested} ({round(float(confidence) * 100)}%)"
+        return f"Suggested {suggested}"
+    if action == "route":
+        target = dept("department_id") or "a department"
+        if text("action") == "overridden":
+            return f"Routed to {target}, overriding the suggestion"
+        return f"Confirmed routing to {target}"
+    if action == "re_route":
+        reason = text("reason")
+        target = dept("to_department_id") or "another department"
+        return f"Re-routed to {target}" + (f": {reason}" if reason else "")
+    if action == "status_change":
+        return f"Status set to {text('status').replace('_', ' ') or 'a new status'}"
+    if action == "response_added":
+        reply = text("text")
+        filename = text("file")
+        if filename in ("None", "null"):
+            filename = ""
+        parts = ["Added a response"]
+        if reply:
+            parts.append(reply[:160])
+        if filename:
+            parts.append(f"file {filename}")
+        return " · ".join(parts)
+    if action == "approve":
+        comment = text("comment")
+        return f"Approved: {comment}" if comment else "Approved"
+    if action == "reject":
+        return f"Rejected: {text('reason') or 'no reason given'}"
+    return action.replace("_", " ")
+
+
 @router.get("/")
 def list_audit(
     entity_type: Optional[str] = None,
@@ -135,22 +194,21 @@ def export_audit_csv(
     # Unda CSV
     buf = io.StringIO()
     writer = csv.writer(buf)
+    from app.models.department import Department
+    dept_names = {d.id: d.name for d in db.query(Department).all()}
     writer.writerow([
         "ID", "Timestamp", "Entity Type", "Entity ID",
-        "Action", "Actor ID", "Actor Name", "Metadata",
+        "Action", "Actor Name", "What happened",
     ])
     for r in rows:
-        import json as _json
-        meta = _json.dumps(r.metadata_json) if r.metadata_json else ""
         writer.writerow([
             r.id,
             r.created_at.isoformat() if r.created_at else "",
             r.entity_type,
             r.entity_id or "",
             r.action,
-            r.actor_id or "",
             actors.get(r.actor_id, ""),
-            meta,
+            describe_event(r.action, r.metadata_json, dept_names),
         ])
 
     buf.seek(0)

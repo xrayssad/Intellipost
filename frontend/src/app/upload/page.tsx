@@ -129,9 +129,31 @@ export default function UploadPage() {
             <h3 className="font-display">4. Confirm routing</h3>
             <p className="mt-2 text-sm text-gray-600">
               Subject: {letter.subject} · Sender: {letter.sender_name} · Urgency:{" "}
-              {letter.urgency} · Confidence:{" "}
-              {Math.round((letter.ai_confidence_score || 0) * 100)}%
+              {letter.urgency} · Language: {letter.original_language || "—"} ·
+              Confidence: {Math.round((letter.ai_confidence_score || 0) * 100)}%
             </p>
+            {letter.summary ? (
+              <p className="mt-3 text-sm text-gray-800">{letter.summary}</p>
+            ) : null}
+            {(letter.requires_human_check ||
+              (letter.ai_confidence_score || 0) < 0.8) && (
+              <p className="mt-3 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
+                Human review required. The suggestion does not route the letter.
+              </p>
+            )}
+            <div className="mt-3 rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">
+              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Sababu za usambazaji
+              </p>
+              <p className="mt-1">
+                {letter.routing_reason_sw ||
+                  letter.routing_reason_en ||
+                  "No routing reason returned."}
+              </p>
+              {letter.routing_reason_en && letter.routing_reason_sw ? (
+                <p className="mt-2 text-gray-600">{letter.routing_reason_en}</p>
+              ) : null}
+            </div>
             <label className="mt-4 block text-sm font-medium">
               Department
               <select
@@ -152,7 +174,15 @@ export default function UploadPage() {
             </label>
             {letter.status === "routed" ? (
               <p className="mt-4 text-sm font-medium">
-                Routed to {letter.confirmed_department}.
+                Status: routed · {letter.confirmed_department}
+                {letter.sla_deadline
+                  ? ` · SLA ${new Date(letter.sla_deadline).toLocaleString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}`
+                  : ""}
               </p>
             ) : (
               <button

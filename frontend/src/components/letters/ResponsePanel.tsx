@@ -50,6 +50,21 @@ export default function ResponsePanel({ letterId }: { letterId: number }) {
     }
   }
 
+  async function openAttachment(responseId: number, name: string) {
+    setError("");
+    try {
+      const { data } = await letterApi.responseFile(letterId, responseId);
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError("Could not open the attachment.");
+    }
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!text.trim() && !file) {
@@ -92,15 +107,14 @@ export default function ResponsePanel({ letterId }: { letterId: number }) {
                 <p className="whitespace-pre-wrap text-gray-800">{r.response_text}</p>
               ) : null}
               {r.attachment_name ? (
-                <a
-                  href={r.attachment_path || "#"}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => openAttachment(r.id, r.attachment_name || "attachment")}
                   className="mt-1 inline-flex items-center gap-1 text-xs text-[#36A372] hover:underline"
                 >
                   <AppIcon icon={Paperclip} size={12} />
                   {r.attachment_name}
-                </a>
+                </button>
               ) : null}
               <p className="mt-1 text-xs text-gray-400">
                 by Officer #{r.responded_by ?? "?"} · {formatDate(r.created_at)}
