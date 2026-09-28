@@ -30,8 +30,41 @@ def ensure_letter_columns():
         statements.append("ALTER TABLE letters ADD COLUMN routing_reason_en TEXT")
     if "classification_engine" not in present:
         statements.append("ALTER TABLE letters ADD COLUMN classification_engine VARCHAR(32)")
-    if not statements:
-        return
-    with engine.begin() as connection:
-        for statement in statements:
-            connection.execute(text(statement))
+    if "source_institution_id" not in present:
+        statements.append("ALTER TABLE letters ADD COLUMN source_institution_id INTEGER REFERENCES institutions(id)")
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.execute(text(statement))
+    _ensure_role_labels()
+
+
+def _ensure_role_labels():
+    """PostgreSQL enum values cannot be added inside the normal transaction."""
+    from sqlalchemy import text
+
+    labels = ("org_admin", "org_head", "department_head")
+    connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    try:
+        rows = connection.execute(
+            text(
+                "SELECT t.typname FROM pg_type t "
+                "JOIN pg_enum e ON e.enumtypid = t.oid "
+                "WHERE e.enumlabel = 'registrar'"
+            )
+        ).fetchall()
+        for (type_name,) in rows:
+            for label in labels:
+                exists = connection.execute(
+                    text(
+                        "SELECT 1 FROM pg_enum e JOIN pg_type t ON e.enumtypid = t.oid "
+                        "WHERE t.typname = :name AND e.enumlabel = :label"
+                    ),
+                    {"name": type_name, "label": label},
+                ).first()
+                if not exists:
+                    connection.execute(text(f'ALTER TYPE "{type_name}" ADD VALUE \'{label}\''))
+    except Exception as exc:
+        print(f"role label check skipped: {type(exc).__name__}")
+    finally:
+        connection.close()

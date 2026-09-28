@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { CircleCheck, Clock3, Files, TriangleAlert } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
+import { Pager, usePaged } from "@/components/ui/Pager";
+import { StatGrid } from "@/components/ui/StatGrid";
 import { letterApi, orgApi, api } from "@/lib/api";
 import { Letter } from "@/types/letter";
 
@@ -95,8 +98,20 @@ export default function LettersPage() {
     load();
   }
 
+  const page = usePaged(letters);
+  const pending = letters.filter((letter) => letter.status === "pending_review").length;
+  const moving = letters.filter((letter) => letter.status === "routed" || letter.status === "in_review").length;
+
   return (
-    <MainLayout title="All letters" subtitle="Search and filter the institutional register">
+    <MainLayout title="All letters" subtitle="Letters inside this organization">
+      <StatGrid
+        items={[
+          { label: "Showing", value: letters.length, icon: Files },
+          { label: "Pending review", value: pending, icon: Clock3 },
+          { label: "In progress", value: moving, icon: CircleCheck },
+          { label: "Urgent", value: letters.filter((letter) => letter.urgency === "high" || letter.urgency === "critical").length, icon: TriangleAlert },
+        ]}
+      />
       <form
         onSubmit={onSearch}
         className="mb-5 grid grid-cols-1 gap-3 rounded-xl border border-gray-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5"
@@ -192,7 +207,7 @@ export default function LettersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {letters.map((letter) => (
+              {page.slice.map((letter) => (
                 <tr key={letter.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3">
                     <Link
@@ -214,6 +229,7 @@ export default function LettersPage() {
               ))}
             </tbody>
           </table>
+          <Pager {...page} onPage={page.setPage} />
         </div>
       )}
     </MainLayout>

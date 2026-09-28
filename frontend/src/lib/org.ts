@@ -17,7 +17,7 @@ const KEY = "intellipost.session";
 
 export type Session = {
   role: UserRole;
-  department?: DeptSlug;
+  department?: string;
   displayName: string;
   officeName: string;
 };

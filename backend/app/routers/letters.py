@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Form
+from pydantic import BaseModel
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
 from typing import Optional, List
 import os, uuid
 from datetime import datetime
@@ -12,6 +14,15 @@ from app.models.department import Department
 from app.models.institution import Institution
 from app.models.user import User, UserRole
 from app.models.logs import RoutingLog, AuditLog
+from app.models.approval import LetterApproval
+from app.services.workflow import (
+    WorkflowError,
+    build_track,
+    current_stage,
+    decide_step,
+    replace_approvals,
+    start_approval,
+)
 from app.services.ocr import extract_text
 from app.services.ai_router import analyze_letter
 from app.services.notification_service import notify, notify_department_officers
@@ -47,8 +58,20 @@ def _dept_name(db: Session, dept_id: Optional[int]) -> Optional[str]:
     d = db.query(Department).filter(Department.id == dept_id).first()
     return d.name if d else None
 
+def _inst_name(db: Session, inst_id: Optional[int]) -> Optional[str]:
+    if not inst_id:
+        return None
+    row = db.query(Institution).filter(Institution.id == inst_id).first()
+    return row.name if row else None
+
+def _require_receiving(user, letter):
+    if user.role.value == 'super_admin':
+        return
+    if letter.institution_id != user.institution_id:
+        raise HTTPException(403, 'Only the receiving organization can continue this letter')
+
 def _out(db: Session, letter: Letter) -> dict:
-    return {'id': letter.id, 'reference_number': letter.reference_number, 'original_filename': letter.original_filename, 'file_path': letter.file_path, 'extracted_text': letter.extracted_text, 'sender_name': letter.sender_name, 'subject': letter.subject, 'urgency': letter.urgency.value if letter.urgency else 'normal', 'status': letter.status.value if letter.status else 'uploaded', 'suggested_department_id': letter.suggested_department_id, 'confirmed_department_id': letter.confirmed_department_id, 'assigned_officer_id': letter.assigned_officer_id, 'ai_confidence_score': letter.ai_confidence_score, 'requires_human_check': letter.requires_human_check, 'created_at': letter.created_at, 'routed_at': letter.routed_at, 'closed_at': letter.closed_at, 'suggested_department': _dept_name(db, letter.suggested_department_id), 'confirmed_department': _dept_name(db, letter.confirmed_department_id), 'tracking_id': letter.reference_number, 'sender': letter.sender_name, 'original_language': getattr(letter, 'original_language', None), 'summary': getattr(letter, 'summary', None), 'sla_deadline': letter.sla_deadline.isoformat() if getattr(letter, 'sla_deadline', None) else None, 'rejection_reason': getattr(letter, 'rejection_reason', None), 'confidence_score': int(round((letter.ai_confidence_score or 0) * 100)), 'routing_reason_sw': getattr(letter, 'routing_reason_sw', None), 'routing_reason_en': getattr(letter, 'routing_reason_en', None), 'classification_engine': getattr(letter, 'classification_engine', None)}
+    return {'id': letter.id, 'reference_number': letter.reference_number, 'original_filename': letter.original_filename, 'file_path': letter.file_path, 'extracted_text': letter.extracted_text, 'sender_name': letter.sender_name, 'subject': letter.subject, 'urgency': letter.urgency.value if letter.urgency else 'normal', 'status': letter.status.value if letter.status else 'uploaded', 'suggested_department_id': letter.suggested_department_id, 'confirmed_department_id': letter.confirmed_department_id, 'assigned_officer_id': letter.assigned_officer_id, 'ai_confidence_score': letter.ai_confidence_score, 'requires_human_check': letter.requires_human_check, 'created_at': letter.created_at, 'routed_at': letter.routed_at, 'closed_at': letter.closed_at, 'suggested_department': _dept_name(db, letter.suggested_department_id), 'confirmed_department': _dept_name(db, letter.confirmed_department_id), 'tracking_id': letter.reference_number, 'sender': letter.sender_name, 'original_language': getattr(letter, 'original_language', None), 'summary': getattr(letter, 'summary', None), 'sla_deadline': letter.sla_deadline.isoformat() if getattr(letter, 'sla_deadline', None) else None, 'rejection_reason': getattr(letter, 'rejection_reason', None), 'confidence_score': int(round((letter.ai_confidence_score or 0) * 100)), 'routing_reason_sw': getattr(letter, 'routing_reason_sw', None), 'routing_reason_en': getattr(letter, 'routing_reason_en', None), 'classification_engine': getattr(letter, 'classification_engine', None), 'source_institution_id': getattr(letter, 'source_institution_id', None), 'source_institution': _inst_name(db, getattr(letter, 'source_institution_id', None)), 'receiving_institution': _inst_name(db, letter.institution_id), 'institution_id': letter.institution_id, 'current_stage': current_stage(db, letter)}
 
 def audit(db, user, action, letter_id, meta=None):
     db.add(AuditLog(entity_type='letter', entity_id=letter_id, action=action, actor_id=user.id if user else None, metadata_json=meta))
@@ -65,11 +88,65 @@ async def upload_letter(file: UploadFile=File(...), db: Session=Depends(get_db),
     with open(path, 'wb') as f:
         f.write(await file.read())
     text = extract_text(path)
-    letter = Letter(institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, status=LetterStatus.pending_review, requires_human_check=True)
+    letter = Letter(institution_id=user.institution_id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, status=LetterStatus.pending_review, requires_human_check=True)
     db.add(letter)
     db.commit()
     db.refresh(letter)
     audit(db, user, 'upload_ocr', letter.id, {'filename': file.filename})
+    db.commit()
+    return _out(db, letter)
+
+def _store_upload(file: UploadFile):
+    allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.tiff', '.bmp']
+    ext = os.path.splitext(file.filename or '')[1].lower()
+    if ext not in allowed:
+        raise HTTPException(400, 'File type not allowed')
+    ref = f"IP-{datetime.now().strftime('%Y%m%d')}-{str(uuid.uuid4())[:8].upper()}"
+    filename = f'{ref}{ext}'
+    path = os.path.join(settings.UPLOAD_DIR, filename)
+    return ref, path
+
+@router.post('/send')
+async def send_to_organization(file: UploadFile=File(...), scope: str=Form('external'), target_institution_id: Optional[int]=Form(None), department_id: Optional[int]=Form(None), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if user.role.value not in ('org_admin', 'org_head', 'super_admin', 'registrar'):
+        raise HTTPException(403, 'You cannot lodge a letter from this account')
+    source = db.query(Institution).filter(Institution.id == user.institution_id).first()
+    ref, path = _store_upload(file)
+    with open(path, 'wb') as handle:
+        handle.write(await file.read())
+    text = extract_text(path)
+    if scope == 'internal':
+        if user.role.value == 'super_admin':
+            raise HTTPException(400, 'Choose an organization account to send inside an office')
+        department = db.query(Department).filter(Department.id == department_id, Department.institution_id == user.institution_id).first()
+        if not department:
+            raise HTTPException(400, 'Choose a department in your organization')
+        letter = Letter(institution_id=user.institution_id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, sender_name=source.name if source else user.full_name, confirmed_department_id=department.id, status=LetterStatus.routed, urgency=Urgency.normal, requires_human_check=True, routed_at=datetime.utcnow(), sla_deadline=_compute_sla(Urgency.normal))
+        db.add(letter)
+        db.flush()
+        audit(db, user, 'upload_ocr', letter.id, {'filename': file.filename, 'within_organization': department.name})
+        start_approval(db, letter)
+        leader = db.query(User).filter(User.department_id == department.id, User.role == UserRole.department_head).first()
+        if leader:
+            notify(db, leader.id, f'Letter routed to {department.name}', f'{letter.reference_number} needs the department.', letter_id=letter.id, link=f'/letters/{letter.id}')
+        db.commit()
+        db.refresh(letter)
+        return _out(db, letter)
+    if user.role.value not in ('org_admin', 'org_head', 'super_admin'):
+        raise HTTPException(403, 'Only an organization admin can send to another organization')
+    if not target_institution_id or target_institution_id == user.institution_id:
+        raise HTTPException(400, 'Choose a different organization')
+    target = db.query(Institution).filter(Institution.id == target_institution_id).first()
+    if not target:
+        raise HTTPException(404, 'Organization not found')
+    letter = Letter(institution_id=target.id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, sender_name=source.name if source else user.full_name, status=LetterStatus.pending_review, requires_human_check=True)
+    db.add(letter)
+    db.commit()
+    db.refresh(letter)
+    audit(db, user, 'upload_ocr', letter.id, {'filename': file.filename, 'to_organization': target.name})
+    receivers = db.query(User).filter(User.institution_id == target.id, User.role.in_([UserRole.registrar, UserRole.org_admin, UserRole.org_head])).all()
+    for receiver in receivers:
+        notify(db, receiver.id, f'Letter received from {source.name if source else "another organization"}', f'{letter.reference_number} is waiting for review.', letter_id=letter.id, link=f'/letters/{letter.id}')
     db.commit()
     return _out(db, letter)
 
@@ -78,10 +155,11 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     if extracted_text is not None:
         letter.extracted_text = extracted_text
-    dept_rows = db.query(Department).filter(Department.institution_id == user.institution_id).all()
-    inst = db.query(Institution).filter(Institution.id == user.institution_id).first()
+    dept_rows = db.query(Department).filter(Department.institution_id == letter.institution_id).all()
+    inst = db.query(Institution).filter(Institution.id == letter.institution_id).first()
     ai = analyze_letter(letter.extracted_text or '', departments=[{'id': d.id, 'name': d.name, 'description': d.description} for d in dept_rows], ministry={'id': inst.id, 'name': inst.name} if inst else None)
     allowed = {d.id: d for d in dept_rows}
     dept = allowed.get(ai.get('suggested_department_id'))
@@ -114,22 +192,29 @@ def route_letter(letter_id: int, department_id: int=Form(...), reason: Optional[
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     dept = db.query(Department).filter(Department.id == department_id).first()
     if not dept:
         raise HTTPException(400, 'Department not found')
+    if dept.institution_id != letter.institution_id:
+        raise HTTPException(400, 'Department is not in the receiving organization')
     action = 'registrar_confirmed' if letter.suggested_department_id == department_id else 'overridden'
     letter.confirmed_department_id = department_id
     letter.status = LetterStatus.routed
     letter.sla_deadline = _compute_sla(letter.urgency)
-    letter.routed_at = datetime.now(timezone.utc)
     letter.routed_at = datetime.utcnow()
-    officer = db.query(User).filter(User.department_id == department_id, User.role == 'officer').first()
+    officer = db.query(User).filter(User.department_id == department_id, User.role == UserRole.department_head).first()
+    if not officer:
+        officer = db.query(User).filter(User.department_id == department_id, User.role == UserRole.officer).first()
     if officer:
         letter.assigned_officer_id = officer.id
     db.add(RoutingLog(letter_id=letter.id, to_department_id=department_id, action=action, actor_id=user.id, reason=reason))
     audit(db, user, 'route', letter.id, {'department_id': department_id, 'action': action})
     if officer:
         notify(db, officer.id, f'New letter routed to {dept.name}', f'{letter.subject or letter.reference_number} requires your attention.', letter_id=letter.id, link=f'/letters/{letter.id}')
+    start_approval(db, letter)
+    if letter.uploaded_by and letter.uploaded_by != user.id:
+        notify(db, letter.uploaded_by, f'Letter {letter.reference_number} was routed', f'It is now with {dept.name}.', letter_id=letter.id, link=f'/letters/{letter.id}')
     db.commit()
     db.refresh(letter)
     return _out(db, letter)
@@ -139,6 +224,7 @@ def update_status(letter_id: int, status: str=Form(...), db: Session=Depends(get
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     try:
         letter.status = LetterStatus(status)
     except Exception:
@@ -153,10 +239,20 @@ def update_status(letter_id: int, status: str=Form(...), db: Session=Depends(get
     return _out(db, letter)
 
 @router.get('/')
-def list_letters(status: Optional[str]=None, department_id: Optional[int]=None, urgency: Optional[str]=None, q: Optional[str]=None, skip: int=0, limit: int=100, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
-    query = db.query(Letter).filter(Letter.institution_id == user.institution_id)
-    if user.role.value == 'officer' and user.department_id:
-        query = query.filter(Letter.confirmed_department_id == user.department_id)
+def list_letters(status: Optional[str]=None, department_id: Optional[int]=None, urgency: Optional[str]=None, q: Optional[str]=None, box: Optional[str]=None, skip: int=0, limit: int=100, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if box == 'sent':
+        query = db.query(Letter).filter(or_(Letter.uploaded_by == user.id, (Letter.source_institution_id == user.institution_id) & (Letter.institution_id != user.institution_id)))
+    elif box == 'between':
+        if user.role.value != 'super_admin':
+            raise HTTPException(403, 'Only the platform admin can see letters moving between organizations')
+        query = db.query(Letter).filter(Letter.source_institution_id.isnot(None), Letter.source_institution_id != Letter.institution_id)
+    elif box == 'approvals':
+        pending_ids = [row[0] for row in db.query(LetterApproval.letter_id).filter(LetterApproval.assignee_id == user.id, LetterApproval.status == 'pending').all()]
+        query = db.query(Letter).filter(Letter.id.in_(pending_ids or [-1]))
+    else:
+        query = db.query(Letter).filter(Letter.institution_id == user.institution_id)
+        if user.role.value in ('officer', 'department_head') and user.department_id:
+            query = query.filter(Letter.confirmed_department_id == user.department_id)
     if status:
         query = query.filter(Letter.status == status)
     if department_id:
@@ -174,22 +270,88 @@ def get_letter(letter_id: int, db: Session=Depends(get_db), user: User=Depends(g
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    if user.role.value != 'super_admin' and letter.institution_id != user.institution_id and letter.source_institution_id != user.institution_id:
+        raise HTTPException(404, 'Letter not found')
     return _out(db, letter)
+
+class ApprovalStepIn(BaseModel):
+    assignee_id: int
+    title: str
+
+class ApprovalPathIn(BaseModel):
+    steps: List[ApprovalStepIn]
+
+class DecisionIn(BaseModel):
+    decision: str
+    comment: Optional[str] = None
+
+def _visible(user, letter):
+    if user.role.value == 'super_admin':
+        return
+    if letter.institution_id != user.institution_id and letter.source_institution_id != user.institution_id and letter.uploaded_by != user.id:
+        raise HTTPException(404, 'Letter not found')
+
+@router.get('/{letter_id}/track')
+def track_letter(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _visible(user, letter)
+    return build_track(db, letter, user)
+
+@router.post('/{letter_id}/approvals')
+def assign_approvals(letter_id: int, body: ApprovalPathIn, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if user.role.value not in ('org_head', 'super_admin'):
+        raise HTTPException(403, 'Only the head of the organization can assign the approval path')
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
+    try:
+        replace_approvals(db, letter, [step.model_dump() for step in body.steps])
+    except WorkflowError as exc:
+        raise HTTPException(400, str(exc))
+    audit(db, user, 'approval_assigned', letter.id, {'steps': [step.title for step in body.steps]})
+    db.commit()
+    db.refresh(letter)
+    return build_track(db, letter, user)
+
+@router.post('/{letter_id}/approvals/{step_id}/decide')
+def decide_approval(letter_id: int, step_id: int, body: DecisionIn, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    _deny_auditor(user)
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
+    step = db.query(LetterApproval).filter(LetterApproval.id == step_id, LetterApproval.letter_id == letter.id).first()
+    if not step:
+        raise HTTPException(404, 'Approval step not found')
+    try:
+        decide_step(db, letter, step, user, body.decision, body.comment)
+    except WorkflowError as exc:
+        raise HTTPException(400, str(exc))
+    audit(db, user, 'approval_decision', letter.id, {'step': step.title, 'decision': body.decision})
+    db.commit()
+    db.refresh(letter)
+    return build_track(db, letter, user)
 
 @router.post('/{letter_id}/reroute')
 def reroute_letter(letter_id: int, department_id: int=Form(...), reason: str=Form(...), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
     _deny_auditor(user)
     'FR-4.5: Re-route a misrouted letter; reason is required and logged.'
-    if user.role.value not in ('registrar', 'super_admin'):
+    if user.role.value not in ('registrar', 'super_admin', 'org_admin', 'org_head'):
         raise HTTPException(403, 'Only registrar or admin can re-route')
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     if letter.status.value not in ('routed', 'in_review', 'actioned', 'pending_review'):
         raise HTTPException(400, f'Cannot re-route letter in status {letter.status.value}')
     dept = db.query(Department).filter(Department.id == department_id).first()
     if not dept:
         raise HTTPException(400, 'Department not found')
+    if dept.institution_id != letter.institution_id:
+        raise HTTPException(400, 'Department is not in the receiving organization')
     if not reason or not reason.strip():
         raise HTTPException(400, 'Reason is required for re-route')
     from_dept = letter.confirmed_department_id or letter.suggested_department_id
@@ -219,6 +381,7 @@ async def add_response(letter_id: int, response_text: str=Form(''), file: Option
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     attachment_path = None
     attachment_name = None
     if file and file.filename:
@@ -260,7 +423,8 @@ def approve_letter(letter_id: int, comment: str=Form(''), db: Session=Depends(ge
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
-    if user.role.value not in ('officer', 'super_admin', 'registrar'):
+    _require_receiving(user, letter)
+    if user.role.value not in ('officer', 'department_head', 'org_head', 'org_admin', 'super_admin', 'registrar'):
         raise HTTPException(403, 'Not allowed')
     letter.status = LetterStatus.actioned
     letter.last_decision_by = user.id
@@ -277,6 +441,7 @@ def reject_letter(letter_id: int, reason: str=Form(...), db: Session=Depends(get
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
     if not reason.strip():
         raise HTTPException(400, 'Reason required')
     letter.rejection_reason = reason.strip()

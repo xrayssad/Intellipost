@@ -1,71 +1,127 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Send, FileUp, LoaderCircle } from "lucide-react";
+import { Building2, FileUp, LoaderCircle, Send } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
 import { AppIcon } from "@/components/ui/AppIcon";
-import { letterApi } from "@/lib/api";
-import { useSession } from "@/components/session-provider";
-import { DEPARTMENTS } from "@/lib/org";
+import { letterApi, officeApi } from "@/lib/api";
 import { getErrorMessage } from "@/types/api";
+
+type Org = { id: number; name: string };
+type Department = { id: number; name: string };
 
 export default function SendPage() {
   const router = useRouter();
-  const { session } = useSession();
   const [file, setFile] = useState<File | null>(null);
-  const [fromOffice, setFromOffice] = useState(session.officeName);
+  const [scope, setScope] = useState<"internal" | "external">("internal");
+  const [orgs, setOrgs] = useState<Org[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [targetId, setTargetId] = useState<number | "">("");
+  const [departmentId, setDepartmentId] = useState<number | "">("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    officeApi.organizations().then((res) => setOrgs(res.data)).catch(() => setOrgs([]));
+    officeApi.departments().then((res) => setDepartments(res.data)).catch(() => setDepartments([]));
+  }, []);
 
   async function submit() {
     if (!file) {
       setError("Attach the letter file (PDF or scan).");
       return;
     }
+    if (scope === "internal" && !departmentId) {
+      setError("Choose the department inside your organization.");
+      return;
+    }
+    if (scope === "external" && !targetId) {
+      setError("Choose the organization that should receive this letter.");
+      return;
+    }
     setLoading(true);
     setError("");
     const formData = new FormData();
     formData.append("file", file);
-    formData.append("require_human_check", "false");
+    formData.append("scope", scope);
+    if (scope === "external") formData.append("target_institution_id", String(targetId));
+    if (scope === "internal") formData.append("department_id", String(departmentId));
     try {
-      const res = await letterApi.upload(formData);
-      router.push(`/letters/${res.data.id}`);
+      await letterApi.sendToOrganization(formData);
+      router.push("/sent");
     } catch (e: unknown) {
-      setError(getErrorMessage(e, "Could not lodge the letter."));
+      setError(getErrorMessage(e, "Could not send the letter."));
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <MainLayout title="Send official letter" subtitle={`From ${fromOffice}`}>
+    <MainLayout title="Send official letter" subtitle="Lodge it inside your organization, or send it to another">
       <div className="mx-auto max-w-2xl rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
-        <p className="text-sm text-gray-600">
-          Any office can lodge a memo, inquiry or instruction. The model reads
-          the content and proposes the receiving department. The registry still
-          sees it on the central dashboard.
-        </p>
-
-        <label className="mt-5 block text-sm font-medium">
-          Originating office
-          <select
-            value={fromOffice}
-            onChange={(e) => setFromOffice(e.target.value)}
-            className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm"
+        <div className="grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setScope("internal")}
+            className={`rounded-xl border px-4 py-4 text-left ${
+              scope === "internal" ? "border-[#36A372] bg-[#E8F6EF]" : "border-gray-200"
+            }`}
           >
-            <option>Any ministry / agency</option>
-            {DEPARTMENTS.map((d) => (
-              <option key={d.slug}>{d.office}</option>
-            ))}
-          </select>
-        </label>
+            <AppIcon icon={Building2} size={18} />
+            <p className="mt-2 text-sm font-medium text-gray-900">Within this organization</p>
+            <p className="mt-1 text-xs text-gray-500">Goes to a department, then through the approval path.</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScope("external")}
+            className={`rounded-xl border px-4 py-4 text-left ${
+              scope === "external" ? "border-[#36A372] bg-[#E8F6EF]" : "border-gray-200"
+            }`}
+          >
+            <AppIcon icon={Send} size={18} />
+            <p className="mt-2 text-sm font-medium text-gray-900">Another organization</p>
+            <p className="mt-1 text-xs text-gray-500">They review it, route it, and run their own approvals.</p>
+          </button>
+        </div>
+
+        {scope === "internal" ? (
+          <label className="mt-5 block text-sm font-medium">
+            Department
+            <select
+              value={departmentId}
+              onChange={(e) => setDepartmentId(Number(e.target.value))}
+              className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm font-normal"
+            >
+              <option value="">Select…</option>
+              {departments.map((dept) => (
+                <option key={dept.id} value={dept.id}>
+                  {dept.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <label className="mt-5 block text-sm font-medium">
+            Receiving organization
+            <select
+              value={targetId}
+              onChange={(e) => setTargetId(Number(e.target.value))}
+              className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm font-normal"
+            >
+              <option value="">Select…</option>
+              {orgs.map((org) => (
+                <option key={org.id} value={org.id}>
+                  {org.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <label className="mt-5 flex cursor-pointer flex-col items-center rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center">
           <AppIcon icon={FileUp} size={28} />
-          <p className="mt-3 text-sm font-medium">
-            {file ? file.name : "Attach PDF or scanned letter"}
-          </p>
+          <p className="mt-3 text-sm font-medium">{file ? file.name : "Attach PDF or scanned letter"}</p>
           <input
             type="file"
             className="hidden"
@@ -74,9 +130,7 @@ export default function SendPage() {
           />
         </label>
 
-        {error ? (
-          <p className="mt-3 text-sm text-gray-700">{error}</p>
-        ) : null}
+        {error ? <p className="mt-3 text-sm text-red-700">{error}</p> : null}
 
         <button
           onClick={submit}
@@ -84,15 +138,11 @@ export default function SendPage() {
           className="mt-6 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#36A372] font-medium text-white disabled:opacity-50"
         >
           {loading ? (
-            <AppIcon
-              icon={LoaderCircle}
-              size={18}
-              className="animate-spin text-white"
-            />
+            <AppIcon icon={LoaderCircle} size={18} className="animate-spin text-white" />
           ) : (
             <AppIcon icon={Send} size={18} className="text-white" />
           )}
-          Lodge for AI routing
+          Lodge letter
         </button>
       </div>
     </MainLayout>

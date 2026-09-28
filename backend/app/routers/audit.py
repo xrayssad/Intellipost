@@ -6,15 +6,34 @@ import csv
 import io
 from app.core.database import get_db
 from app.core.security import get_current_user
+from sqlalchemy import or_
 from app.models.logs import AuditLog, RoutingLog
 from app.models.user import User
+from app.models.letter import Letter
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
 
 
-def _require_auditor(user: User):
-    if user.role.value not in ("auditor", "super_admin"):
-        raise HTTPException(403, "Auditor or Super Admin only")
+def _audit_query(db: Session, user: User):
+    """Platform admin sees every office. An organization sees only its own letters."""
+    if user.role.value not in ("auditor", "super_admin", "org_admin", "org_head", "registrar"):
+        raise HTTPException(403, "You cannot open the audit log")
+    query = db.query(AuditLog)
+    if user.role.value == "super_admin":
+        return query
+    letter_ids = [
+        row[0]
+        for row in db.query(Letter.id)
+        .filter(or_(Letter.institution_id == user.institution_id, Letter.source_institution_id == user.institution_id))
+        .all()
+    ]
+    actor_ids = [row[0] for row in db.query(User.id).filter(User.institution_id == user.institution_id).all()]
+    return query.filter(
+        or_(
+            (AuditLog.entity_type == "letter") & (AuditLog.entity_id.in_(letter_ids or [-1])),
+            AuditLog.actor_id.in_(actor_ids or [-1]),
+        )
+    )
 
 
 def describe_event(action: str, metadata: Optional[dict], dept_names: Optional[dict] = None) -> str:
@@ -73,6 +92,12 @@ def describe_event(action: str, metadata: Optional[dict], dept_names: Optional[d
         return f"Approved: {comment}" if comment else "Approved"
     if action == "reject":
         return f"Rejected: {text('reason') or 'no reason given'}"
+    if action == "approval_assigned":
+        return "Assigned the approval path"
+    if action == "approval_decision":
+        decision = text("decision").replace("_", " ") or "a decision"
+        step = text("step")
+        return f"{decision.capitalize()} · {step}" if step else decision.capitalize()
     return action.replace("_", " ")
 
 
@@ -84,8 +109,7 @@ def list_audit(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    _require_auditor(user)
-    q = db.query(AuditLog)
+    q = _audit_query(db, user)
     if entity_type:
         q = q.filter(AuditLog.entity_type == entity_type)
     if action:
@@ -175,9 +199,7 @@ def export_audit_csv(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    _require_auditor(user)
-
-    q = db.query(AuditLog)
+    q = _audit_query(db, user)
     if entity_type:
         q = q.filter(AuditLog.entity_type == entity_type)
     if action:

@@ -24,6 +24,10 @@ export interface Letter {
   routing_reason_sw?: string;
   routing_reason_en?: string;
   classification_engine?: string;
+  source_institution?: string;
+  receiving_institution?: string;
+  institution_id?: number;
+  current_stage?: string;
 
   /* Aliases za nyuma-compatible (frontend inazitumia) */
   sender?: string;

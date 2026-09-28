@@ -59,6 +59,21 @@ Set both IDs to null only when the purpose cannot be matched to any mandate in
 the directory, not merely because the subject is financial, legal, or procurement.
 Fill sender, subject, summary, purpose, language, and urgency from the letter.
 Do not echo empty schema placeholders.
+
+DOCUMENT AND LIST RULES:
+The input may be a typed letter, a form, a scan, or a photograph. Judge only
+the readable text. Ignore the file type.
+The routing directory is the only list of departments. Recommend one of those
+IDs when the document asks for an action that department's mandate or description
+covers. Match the content, not a similar-sounding name.
+If none of the listed departments covers that action, set recommended_department_id
+to null, set insufficient_information to true, and set confidence below 0.50.
+Do not pick the nearest name. Do not use Administration, or any general office,
+as a default. Do not invent a department that is not in the directory.
+Every evidence phrase must be copied word for word from the document. If you
+cannot quote the document, do not recommend a department.
+If the text is empty, unreadable, or is not a request to the institution, set
+the department id to null.
 """
 
 # Mandates supplied to the model. IDs always come from the live database.
@@ -226,20 +241,89 @@ def _extract_sender_subject(text: str) -> Dict[str, str]:
     }
 
 
+_STOP_WORDS = {
+    "department", "office", "general", "request", "letter", "this", "that",
+    "with", "from", "and", "the", "for", "your", "their", "about", "into",
+}
+
+
+def _norm(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").lower()).strip()
+
+
+def _phrase_in_text(phrase: str, text: str) -> bool:
+    cleaned = _norm(phrase)
+    if len(cleaned) < 12:
+        return False
+    return cleaned in _norm(text)
+
+
+def _department_terms(dept: Dict[str, Any]) -> List[str]:
+    name = (dept.get("name") or "").strip()
+    profile = DEPT_MANDATES.get(name, {})
+    terms = list(DEPT_KEYS.get(name, []))
+    blob = " ".join(
+        [
+            name,
+            str(dept.get("description") or ""),
+            str(profile.get("mandate") or ""),
+            " ".join(profile.get("inclusion_topics") or []),
+        ]
+    )
+    terms.extend(
+        word for word in re.findall(r"[a-zA-Z]{4,}", blob.lower()) if word not in _STOP_WORDS
+    )
+    seen = []
+    for term in terms:
+        if term not in seen:
+            seen.append(term)
+    return seen
+
+
+def _no_match_result(text: str, reason_en: str, reason_sw: str, engine: str) -> Dict[str, Any]:
+    meta = _extract_sender_subject(text)
+    return _result(
+        sender=meta["sender"],
+        subject=meta["subject"],
+        urgency="normal",
+        suggested_department=None,
+        suggested_department_id=None,
+        confidence=0.2,
+        language="sw" if re.search(r"\b(barua|ombi|malipo|kwa|idara)\b", (text or "").lower()) else "en",
+        summary=(text or "").strip()[:280],
+        purpose="The document does not match a department on this organization's list.",
+        routing_reason_en=reason_en,
+        routing_reason_sw=reason_sw,
+        insufficient_information=True,
+        engine=engine,
+        alternative_department=None,
+        alternative_department_id=None,
+    )
+
+
 def _rules_analyze(text: str, departments: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Used only when OpenRouter is unavailable. Still states the inferred purpose."""
+    """Used only when OpenRouter is unavailable. Scores live departments, not a fixed list."""
     lower = (text or "").lower()
     meta = _extract_sender_subject(text)
+    rows = departments or []
     scores = []
-    for dept, kws in DEPT_KEYS.items():
-        hits = [k for k in kws if k in lower]
+    for dept in rows:
+        terms = _department_terms(dept)
+        hits = [term for term in terms if term in lower]
         scores.append((len(hits), dept, hits))
-    scores.sort(reverse=True)
-    best_n, suggested, hits = scores[0]
-    alt = scores[1][1] if len(scores) > 1 else None
-    if best_n == 0:
+    scores.sort(key=lambda item: item[0], reverse=True)
+    best_n, best, hits = scores[0] if scores else (0, None, [])
+    second_n = scores[1][0] if len(scores) > 1 else 0
+    clear = best is not None and best_n >= 2 and best_n >= second_n + 1
+    suggested = best.get("name") if clear else None
+    dept_id = best.get("id") if clear else None
+    alt = scores[1][1].get("name") if clear and len(scores) > 1 and second_n else None
+    alt_id = scores[1][1].get("id") if clear and len(scores) > 1 and second_n else None
+    if not clear:
         suggested = None
+        dept_id = None
         alt = None
+        alt_id = None
 
     urgency = "normal"
     if re.search(r"urgent|asap|immediate|haraka|dharura|critical", lower):
@@ -255,7 +339,7 @@ def _rules_analyze(text: str, departments: Optional[List[Dict[str, Any]]] = None
         if row.get("name") == alt:
             alt_id = row.get("id")
 
-    insufficient = suggested is None or best_n == 0
+    insufficient = suggested is None
     confidence = 0.42 if insufficient else min(0.74, 0.5 + best_n * 0.06)
     purpose = (
         "The letter's requested action could not be tied to a department mandate."
@@ -263,22 +347,28 @@ def _rules_analyze(text: str, departments: Optional[List[Dict[str, Any]]] = None
         else f"The letter appears to request an action that sits with {suggested}."
     )
     evidence = ", ".join(hits[:4]) if hits else "none"
-    reason_en = (
+    if insufficient:
+        purpose = "The document's request does not match a department on this organization's list."
+        reason_en = (
+            "No listed department covers this document. "
+            "The suggestion was left empty so a person can choose, or return it. "
+            "Rule fallback was used because the language model was unavailable."
+        )
+        reason_sw = (
+            "Hakuna idara iliyo kwenye orodha inayolingana na maudhui ya hati hii. "
+            "Pendekezo limeachwa wazi ili mtu achague, au airudishe hati."
+        )
+    reason_en = reason_en if insufficient else (
         f"{purpose} Rule fallback (OpenRouter unavailable) noticed these words: {evidence}. "
         "This is not a mandate judgment. A registrar must confirm before routing."
     )
-    reason_sw = (
-        "Makusudio ya barua hayakuweza kulinganishwa na mamlaka ya idara bila mfumo wa lugha. "
-        f"Maneno yaliyoonekana: {evidence}. "
-        "Hii ni tathmini ya akiba, si uamuzi. Msajili athibitishe kabla ya kusambaza."
-        if insufficient
-        else (
+    if not insufficient:
+        reason_sw = (
             f"Makusudio ya barua yanaelekea {suggested}. "
             f"Maneno yaliyounganisha ombi hili na mamlaka hiyo: {evidence}. "
             f"Mbadala ulio karibu ni {alt or 'hakuna'}, lakini maneno machache zaidi yaliuelekea huko. "
             "Hii ni tathmini ya akiba. Msajili athibitishe."
         )
-    )
     return _result(
         sender=meta["sender"],
         subject=meta["subject"],
@@ -363,15 +453,36 @@ def interpret_model_output(
         ministry_id = None
         dept_id = None
     if dept_id not in by_id:
+        wanted = str(data.get("recommended_department") or "").strip().lower()
+        match = next(
+            (row for row in departments if str(row.get("name") or "").strip().lower() == wanted),
+            None,
+        )
+        dept_id = match.get("id") if match else None
+    if dept_id not in by_id:
         dept_id = None
     if alt_id not in by_id or alt_id == dept_id:
         alt_id = None
 
-    insufficient = bool(data.get("insufficient_information")) or dept_id is None
+    phrases = [str(item).strip() for item in (data.get("evidence_phrases") or []) if str(item).strip()]
+    phrases.extend(re.findall(r"[\"“']([^\"”']{12,160})[\"”']", str(data.get("routing_reason_en") or "")))
+    grounded = [phrase for phrase in phrases if _phrase_in_text(phrase, text)]
+    readable = len(re.findall(r"[A-Za-z0-9]", text or "")) >= 40
+    insufficient = bool(data.get("insufficient_information")) or dept_id is None or not readable
     confidence = _clamp_confidence(data.get("confidence"))
+    if dept_id is not None and not grounded:
+        dept_id = None
+        alt_id = None
+        insufficient = True
+        confidence = min(confidence, 0.35)
+    elif confidence < 0.5:
+        dept_id = None
+        alt_id = None
+        insufficient = True
     if insufficient:
         confidence = min(confidence, 0.49)
         dept_id = None
+        alt_id = None
 
     urgency = str(data.get("urgency") or "normal").lower()
     if urgency not in {"low", "normal", "high", "critical"}:
@@ -398,6 +509,25 @@ def interpret_model_output(
         reason_en = "The model recommended a department without an explanation. A registrar must review the letter."
     if dept and not reason_sw:
         reason_sw = "Mfumo umependekeza idara bila maelezo ya kutosha. Msajili apitie barua hii."
+    if not dept:
+        if not grounded and phrases:
+            reason_en = (
+                "No department was suggested. The model’s quotes were not found in the document, "
+                "so the suggestion was dropped."
+            )
+            reason_sw = (
+                "Hakuna idara iliyopendekezwa. Nukuu za mfumo hazipo kwenye hati, "
+                "kwa hiyo pendekezo limeondolewa."
+            )
+        elif not reason_en:
+            reason_en = (
+                "No department on this organization’s list matches the content of this document. "
+                "Choose a department yourself, or return the document."
+            )
+            reason_sw = (
+                "Hakuna idara kwenye orodha inayolingana na maudhui ya hati hii. "
+                "Chagua idara mwenyewe, au rudisha hati."
+            )
 
     return _result(
         sender=sender,
@@ -415,7 +545,7 @@ def interpret_model_output(
         engine="openrouter",
         alternative_department=None if not alt else alt.get("name"),
         alternative_department_id=None if not alt else alt.get("id"),
-        evidence_phrases=list(data.get("evidence_phrases") or [])[:4],
+        evidence_phrases=grounded[:4],
     )
 
 
@@ -476,6 +606,14 @@ def analyze_letter(
     departments: Optional[List[Dict[str, Any]]] = None,
     ministry: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    readable = len(re.findall(r"[A-Za-z0-9]", text or ""))
+    if readable < 40:
+        return _no_match_result(
+            text or "",
+            "The document does not contain enough readable text to match a department. A person must read it.",
+            "Hati haina maandishi ya kutosha ya kulinganisha na idara. Mtu aisome.",
+            "none",
+        )
     directory = build_routing_directory(departments or [], ministry)
     try:
         return _openrouter_analyze(text, directory)

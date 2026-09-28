@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ClipboardCheck } from "lucide-react";
+import { ClipboardCheck, Clock3, Files, TriangleAlert } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
-import { AppIcon } from "@/components/ui/AppIcon";
+import { Pager, usePaged } from "@/components/ui/Pager";
+import { StatGrid } from "@/components/ui/StatGrid";
 import { letterApi } from "@/lib/api";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
@@ -12,6 +13,7 @@ import { formatDate } from "@/lib/utils";
 export default function ReviewPage() {
   const [letters, setLetters] = useState<Letter[]>([]);
   const [loading, setLoading] = useState(true);
+  const page = usePaged(letters);
 
   useEffect(() => {
     letterApi
@@ -21,45 +23,53 @@ export default function ReviewPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const urgent = letters.filter((letter) => letter.urgency === "high" || letter.urgency === "critical").length;
+  const suggested = letters.filter((letter) => letter.suggested_department_id).length;
+
   return (
-    <MainLayout
-      title="Human Review Queue"
-      subtitle="Letters requiring manual verification before routing"
-    >
+    <MainLayout title="Human review" subtitle="Letters in this organization that still need a person to confirm the department">
+      <StatGrid
+        items={[
+          { label: "Waiting", value: letters.length, icon: ClipboardCheck },
+          { label: "With a suggestion", value: suggested, icon: Files },
+          { label: "No matching department", value: letters.length - suggested, icon: Clock3 },
+          { label: "Urgent", value: urgent, icon: TriangleAlert },
+        ]}
+      />
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-        {loading ? (
-          <div className="p-8 text-center text-gray-500">Loading...</div>
-        ) : letters.length === 0 ? (
-          <div className="p-12 text-center">
-            <AppIcon icon={ClipboardCheck} size={28} className="mx-auto" />
-            <p className="mt-3 text-gray-500">No letters pending human review.</p>
-          </div>
-        ) : (
-          <div className="divide-y divide-gray-100">
-            {letters.map((letter) => (
-              <Link
-                key={letter.id}
-                href={`/letters/${letter.id}`}
-                className="flex items-center justify-between px-6 py-4 hover:bg-gray-50"
-              >
-                <div>
-                  <p className="font-medium text-gray-900">{letter.reference_number}</p>
-                  <p className="mt-0.5 text-sm text-gray-500">
-                    {letter.subject || "No subject"} • {letter.suggested_department?.replace("_", " ")}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="text-sm font-medium text-[#36A372]">
-                    {letter.confidence_score
-                      ? `${(parseFloat(letter.confidence_score) * 100).toFixed(0)}% confidence`
-                      : "Review needed"}
-                  </p>
-                  <p className="mt-0.5 text-xs text-gray-400">{formatDate(letter.created_at)}</p>
-                </div>
-              </Link>
-            ))}
-          </div>
-        )}
+        <table className="w-full text-sm">
+          <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+            <tr>
+              <th className="px-4 py-3">Reference</th>
+              <th className="px-4 py-3">Subject</th>
+              <th className="px-4 py-3">Suggested department</th>
+              <th className="px-4 py-3">From</th>
+              <th className="px-4 py-3">Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">Loading…</td></tr>
+            ) : page.slice.length === 0 ? (
+              <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">No letters are waiting for review.</td></tr>
+            ) : (
+              page.slice.map((letter) => (
+                <tr key={letter.id} className="border-t border-gray-100">
+                  <td className="px-4 py-3">
+                    <Link href={`/letters/${letter.id}`} className="ref-id font-medium text-[#36A372]">
+                      {letter.reference_number}
+                    </Link>
+                  </td>
+                  <td className="px-4 py-3">{letter.subject || "No subject"}</td>
+                  <td className="px-4 py-3">{letter.suggested_department || "None — choose a department"}</td>
+                  <td className="px-4 py-3 text-gray-600">{letter.source_institution || letter.sender_name || "—"}</td>
+                  <td className="px-4 py-3 text-gray-500">{formatDate(letter.created_at)}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        <Pager {...page} onPage={page.setPage} />
       </div>
     </MainLayout>
   );

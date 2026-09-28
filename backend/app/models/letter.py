@@ -23,6 +23,7 @@ class Letter(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     institution_id = Column(Integer, ForeignKey("institutions.id"), nullable=False)
+    source_institution_id = Column(Integer, ForeignKey("institutions.id"), nullable=True)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     reference_number = Column(String(50), unique=True, index=True)
     original_filename = Column(String(255))

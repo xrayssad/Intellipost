@@ -2,14 +2,152 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Files, Clock3, CircleCheck, TriangleAlert, ArrowRight } from "lucide-react";
+import { Files, Clock3, CircleCheck, TriangleAlert, ArrowRight, Building2, Send, Users } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
 import { AppIcon, IconWell } from "@/components/ui/AppIcon";
-import { letterApi } from "@/lib/api";
+import { Pager, usePaged } from "@/components/ui/Pager";
+import { StatGrid } from "@/components/ui/StatGrid";
+import { Tabs } from "@/components/ui/Tabs";
+import { adminApi, letterApi } from "@/lib/api";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 
 export default function DashboardPage() {
+  const [role, setRole] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      setRole(JSON.parse(localStorage.getItem("intellipost.user") || "null")?.role || null);
+    } catch {
+      setRole(null);
+    }
+    setReady(true);
+  }, []);
+
+  if (!ready) {
+    return (
+      <MainLayout title="Dashboard">
+        <p className="text-sm text-gray-500">Loading…</p>
+      </MainLayout>
+    );
+  }
+  if (role === "super_admin") return <PlatformDashboard />;
+  return <OfficeDashboard />;
+}
+
+function PlatformDashboard() {
+  const [orgs, setOrgs] = useState<
+    { id: number; name: string; admin: { full_name: string } | null; departments: { id: number }[]; letters_received?: number; letters_sent?: number }[]
+  >([]);
+  const [moving, setMoving] = useState<Letter[]>([]);
+  const [tab, setTab] = useState("organizations");
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    Promise.all([adminApi.organizations(), letterApi.list({ box: "between" })])
+      .then(([orgRes, letterRes]) => {
+        setOrgs(orgRes.data);
+        setMoving(letterRes.data);
+      })
+      .catch(console.error)
+      .finally(() => setLoading(false));
+  }, []);
+
+  const orgPage = usePaged(orgs);
+  const letterPage = usePaged(moving);
+  const departments = orgs.reduce((sum, org) => sum + org.departments.length, 0);
+
+  return (
+    <MainLayout title="Platform" subtitle="All organizations, and the letters that move between them">
+      <StatGrid
+        items={[
+          { label: "Organizations", value: orgs.length, icon: Building2 },
+          { label: "Departments", value: departments, icon: Files },
+          { label: "Letters between offices", value: moving.length, icon: Send },
+          { label: "Without an admin", value: orgs.filter((org) => !org.admin).length, icon: Users },
+        ]}
+      />
+      <div className="mb-4">
+        <Tabs
+          tabs={[
+            { id: "organizations", label: "Organizations" },
+            { id: "between", label: "Between organizations" },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
+      </div>
+      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+        {tab === "organizations" ? (
+          <>
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                <tr>
+                  <th className="px-4 py-3">Organization</th>
+                  <th className="px-4 py-3">Admin</th>
+                  <th className="px-4 py-3">Departments</th>
+                  <th className="px-4 py-3">Received</th>
+                  <th className="px-4 py-3">Sent out</th>
+                </tr>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">Loading…</td></tr>
+                ) : orgPage.slice.length === 0 ? (
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">No organizations yet.</td></tr>
+                ) : (
+                  orgPage.slice.map((org) => (
+                    <tr key={org.id} className="border-t border-gray-100">
+                      <td className="px-4 py-3 font-medium">{org.name}</td>
+                      <td className="px-4 py-3">{org.admin?.full_name || "Not assigned"}</td>
+                      <td className="px-4 py-3">{org.departments.length}</td>
+                      <td className="px-4 py-3">{org.letters_received ?? 0}</td>
+                      <td className="px-4 py-3">{org.letters_sent ?? 0}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+            <Pager {...orgPage} onPage={orgPage.setPage} />
+          </>
+        ) : (
+          <>
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
+                <tr>
+                  <th className="px-4 py-3">Reference</th>
+                  <th className="px-4 py-3">From</th>
+                  <th className="px-4 py-3">To</th>
+                  <th className="px-4 py-3">Where it is</th>
+                </tr>
+              </thead>
+              <tbody>
+                {letterPage.slice.length === 0 ? (
+                  <tr><td colSpan={4} className="px-4 py-8 text-center text-gray-500">No letter has been sent from one organization to another yet.</td></tr>
+                ) : (
+                  letterPage.slice.map((letter) => (
+                    <tr key={letter.id} className="border-t border-gray-100">
+                      <td className="px-4 py-3">
+                        <Link href={`/letters/${letter.id}`} className="ref-id font-medium text-[#36A372]">{letter.reference_number}</Link>
+                      </td>
+                      <td className="px-4 py-3">{letter.source_institution || "—"}</td>
+                      <td className="px-4 py-3">{letter.receiving_institution || "—"}</td>
+                      <td className="px-4 py-3 text-[#206244]">{letter.current_stage || letter.status}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+            <Pager {...letterPage} onPage={letterPage.setPage} />
+          </>
+        )}
+      </div>
+    </MainLayout>
+  );
+}
+
+function OfficeDashboard() {
   const [letters, setLetters] = useState<Letter[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -23,15 +161,15 @@ export default function DashboardPage() {
 
   const stats = {
     total: letters.length,
-    pending: letters.filter((l) => l.status === "pending" || l.status === "human_review").length,
-    routed: letters.filter((l) => l.status === "routed" || l.status === "completed").length,
-    urgent: letters.filter((l) => l.urgency === "urgent" || l.urgency === "high").length,
+    pending: letters.filter((l) => l.status === "pending_review").length,
+    routed: letters.filter((l) => l.status === "routed" || l.status === "in_review").length,
+    urgent: letters.filter((l) => l.urgency === "high" || l.urgency === "critical").length,
   };
 
   const recentLetters = letters.slice(0, 6);
 
   return (
-    <MainLayout title="Dashboard" subtitle="Overview of letter routing activity">
+    <MainLayout title="Dashboard" subtitle="This organization’s letters">
       <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="Total Letters" value={stats.total} icon={Files} />
         <StatCard title="Pending Review" value={stats.pending} icon={Clock3} />

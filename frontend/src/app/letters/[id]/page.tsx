@@ -18,6 +18,7 @@ import ReroutePanel from "@/components/letters/ReroutePanel";
 import StatusActions from "@/components/letters/StatusActions";
 import ResponsePanel from "@/components/letters/ResponsePanel";
 import LetterTimeline from "@/components/letters/LetterTimeline";
+import LetterJourney from "@/components/letters/LetterJourney";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 
@@ -32,6 +33,15 @@ export default function LetterDetailPage() {
   const [notes, setNotes] = useState("");
   const [checkedBy, setCheckedBy] = useState("");
   const [error, setError] = useState("");
+  const [viewer, setViewer] = useState<{ role?: string; institution_id?: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      setViewer(JSON.parse(localStorage.getItem("intellipost.user") || "null"));
+    } catch {
+      setViewer(null);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -121,6 +131,10 @@ export default function LetterDetailPage() {
         ? `${(parseFloat(letter.confidence_score) * 100).toFixed(0)}%`
         : "—";
 
+  const canManage =
+    viewer?.role === "super_admin" ||
+    viewer?.institution_id === letter.institution_id;
+
   return (
     <MainLayout title="Letter Details" subtitle={letter.reference_number}>
       <Link
@@ -136,8 +150,17 @@ export default function LetterDetailPage() {
         </p>
       ) : null}
 
+      <div className="mb-6">
+        <LetterJourney
+          letterId={letter.id}
+          onChanged={() => {
+            letterApi.get(letter.id).then((r) => setLetter(r.data)).catch(console.error);
+          }}
+        />
+      </div>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="space-y-6 lg:col-span-2">
+        <div className={`space-y-6 ${canManage ? "lg:col-span-2" : "lg:col-span-3"}`}>
           <div className="rounded-xl border border-gray-200 bg-white p-6">
             <div className="mb-5 flex items-center gap-2">
               <AppIcon icon={Brain} size={20} />
@@ -168,6 +191,8 @@ export default function LetterDetailPage() {
                 label="Status"
                 value={letter.status.replace("_", " ")}
               />
+              <InfoRow label="From organization" value={letter.source_institution || "—"} />
+              <InfoRow label="Receiving organization" value={letter.receiving_institution || "—"} />
               <InfoRow
                 label="Language"
                 value={letter.original_language || "—"}
@@ -180,7 +205,11 @@ export default function LetterDetailPage() {
             {letter.summary ? (
               <p className="mt-4 text-sm text-gray-800">{letter.summary}</p>
             ) : null}
-            {letter.requires_human_check ||
+            {letter.ai_confidence_score != null && !letter.suggested_department_id ? (
+              <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
+                No department on this list matches the document. Choose one yourself, or return it.
+              </p>
+            ) : letter.requires_human_check ||
             (letter.ai_confidence_score != null &&
               letter.ai_confidence_score < 0.8) ? (
               <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
@@ -214,17 +243,17 @@ export default function LetterDetailPage() {
             </div>
           </div>
 
-          <ResponsePanel letterId={letter.id} />
+          {canManage ? <ResponsePanel letterId={letter.id} /> : null}
 
           <LetterTimeline letterId={letter.id} />
         </div>
 
-        <div className="space-y-6">
+        {canManage ? <div className="space-y-6">
           <div className="rounded-xl border border-gray-200 bg-white p-6">
             <h3 className="mb-4 font-semibold text-gray-900">
               Routing Actions
             </h3>
-            {letter.status === "routed" || letter.status === "closed" ? (
+            {["routed", "in_review", "actioned", "closed"].includes(letter.status) ? (
               <div className="py-4 text-center">
                 <AppIcon icon={CircleCheck} size={28} className="mx-auto" />
                 <p className="mt-3 font-medium text-gray-900">Letter Routed</p>
@@ -290,10 +319,10 @@ export default function LetterDetailPage() {
           </div>
 
           <StatusActions letter={letter} onUpdated={setLetter} />
-        </div>
+        </div> : null}
       </div>
 
-      {letter && ["routed", "in_review", "actioned", "pending_review"].includes(letter.status) && (
+      {canManage && ["routed", "in_review", "actioned", "pending_review"].includes(letter.status) && (
         <div className="mt-6">
           <ReroutePanel
             letterId={letter.id}

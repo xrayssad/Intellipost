@@ -4,7 +4,6 @@ import { useRouter } from "next/navigation";
 import { Building2, FileUp, Inbox } from "lucide-react";
 import { LogoMark, IconWell } from "@/components/ui/AppIcon";
 import { useSession } from "@/components/session-provider";
-import { DEPARTMENTS, type DeptSlug } from "@/lib/org";
 
 export default function PortalPage() {
   const router = useRouter();
@@ -53,26 +52,15 @@ export default function PortalPage() {
           <div className="rounded-xl border border-gray-200 bg-white p-5">
             <IconWell icon={Building2} />
             <h2 className="font-display mt-4 text-lg">Department inbox</h2>
-            <p className="mt-1 text-sm text-gray-600">Open the desk that receives routed letters.</p>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              {DEPARTMENTS.map((d) => (
-                <button
-                  key={d.slug}
-                  onClick={() => {
-                    setSession({
-                      role: "officer",
-                      department: d.slug as DeptSlug,
-                      displayName: `Officer, ${d.name}`,
-                      officeName: d.office,
-                    });
-                    router.push("/inbox");
-                  }}
-                  className="rounded-lg border border-gray-200 px-2 py-2 text-left text-xs font-medium hover:bg-[#E8F6EF]"
-                >
-                  {d.name}
-                </button>
-              ))}
-            </div>
+            <p className="mt-1 text-sm text-gray-600">
+              After you sign in, every department in your organization opens the same letter desk.
+            </p>
+            <button
+              onClick={() => router.push("/login")}
+              className="mt-4 min-h-11 w-full rounded-lg bg-[#36A372] text-sm font-medium text-white"
+            >
+              Sign in to open departments
+            </button>
           </div>
         </div>
       </div>

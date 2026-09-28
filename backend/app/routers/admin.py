@@ -7,6 +7,8 @@ from app.core.security import get_current_user, hash_password
 from app.models.user import User, UserRole
 from app.models.department import Department
 from app.models.institution import Institution
+from app.models.letter import Letter
+from sqlalchemy import func
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -174,3 +176,107 @@ def create_department(
     db.commit()
     db.refresh(d)
     return {"id": d.id, "name": d.name}
+
+
+class OrganizationCreate(BaseModel):
+    name: str
+    address: Optional[str] = None
+    admin_full_name: str
+    admin_email: EmailStr
+    admin_password: str
+
+
+def _org_out(db: Session, inst: Institution) -> dict:
+    admin = (
+        db.query(User)
+        .filter(User.institution_id == inst.id, User.role == UserRole.org_admin)
+        .order_by(User.id)
+        .first()
+    )
+    departments = (
+        db.query(Department)
+        .filter(Department.institution_id == inst.id)
+        .order_by(Department.name)
+        .all()
+    )
+    received = (
+        db.query(func.count(Letter.id)).filter(Letter.institution_id == inst.id).scalar() or 0
+    )
+    sent_out = (
+        db.query(func.count(Letter.id))
+        .filter(Letter.source_institution_id == inst.id, Letter.institution_id != inst.id)
+        .scalar()
+        or 0
+    )
+    return {
+        "id": inst.id,
+        "name": inst.name,
+        "address": inst.address,
+        "admin": None
+        if not admin
+        else {"id": admin.id, "full_name": admin.full_name, "email": admin.email},
+        "departments": [
+            {"id": d.id, "name": d.name, "description": d.description} for d in departments
+        ],
+        "letters_received": received,
+        "letters_sent": sent_out,
+    }
+
+
+@router.get("/organizations")
+def list_organizations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _require_super_admin(user)
+    rows = db.query(Institution).order_by(Institution.name).all()
+    return [_org_out(db, inst) for inst in rows]
+
+
+@router.post("/organizations")
+def create_organization(
+    body: OrganizationCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_super_admin(user)
+    if len(body.admin_password) < 6:
+        raise HTTPException(400, "Password must be at least 6 characters")
+    existing = db.query(User).filter(User.email == body.admin_email.lower()).first()
+    if existing:
+        raise HTTPException(400, "Email already exists")
+    inst = Institution(name=body.name.strip(), address=(body.address or "").strip() or None)
+    db.add(inst)
+    db.flush()
+    admin = User(
+        institution_id=inst.id,
+        full_name=body.admin_full_name.strip(),
+        email=body.admin_email.lower(),
+        password_hash=hash_password(body.admin_password),
+        role=UserRole.org_admin,
+    )
+    db.add(admin)
+    db.commit()
+    db.refresh(inst)
+    return _org_out(db, inst)
+
+
+@router.post("/organizations/{org_id}/departments")
+def create_organization_department(
+    org_id: int,
+    body: DepartmentCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_super_admin(user)
+    inst = db.query(Institution).filter(Institution.id == org_id).first()
+    if not inst:
+        raise HTTPException(404, "Organization not found")
+    if not body.name.strip():
+        raise HTTPException(400, "Department name is required")
+    row = Department(
+        institution_id=inst.id,
+        name=body.name.strip(),
+        description=(body.description or "").strip() or None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.id, "name": row.name, "description": row.description}

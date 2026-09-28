@@ -12,17 +12,42 @@ import {
   BarChart3,
   ScrollText,
   LogOut,
+  Building2,
+  Send,
+  Users,
+  ListChecks,
   type LucideIcon,
 } from "lucide-react";
 import { AppIcon } from "@/components/ui/AppIcon";
 
 type Item = { href: string; label: string; icon: LucideIcon };
 
+const organizationWork: Item[] = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/upload", label: "Upload letter", icon: FileUp },
+  { href: "/letters", label: "All letters", icon: Files },
+  { href: "/review", label: "Human review", icon: ClipboardCheck },
+  { href: "/inbox", label: "Inbox", icon: Inbox },
+  { href: "/departments", label: "Departments", icon: Building2 },
+  { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  { href: "/audit", label: "Audit log", icon: ScrollText },
+  { href: "/send", label: "Send letter", icon: Send },
+  { href: "/sent", label: "Sent", icon: FileUp },
+];
+
 function roleItems(role?: string): Item[] {
-  if (role === "officer") {
+  if (role === "officer" || role === "department_head") {
     return [
       { href: "/inbox", label: "Inbox", icon: Inbox },
       { href: "/letters", label: "Letters", icon: Files },
+      { href: "/org/queue", label: "My approvals", icon: ListChecks },
+    ];
+  }
+  if (role === "org_head") {
+    return [
+      ...organizationWork,
+      { href: "/org/queue", label: "My approvals", icon: ListChecks },
+      { href: "/org/workflow", label: "Approval path", icon: ClipboardCheck },
     ];
   }
   if (role === "auditor") {
@@ -33,15 +58,19 @@ function roleItems(role?: string): Item[] {
       { href: "/audit", label: "Audit log", icon: ScrollText },
     ];
   }
-  return [
-    { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/upload", label: "Upload letter", icon: FileUp },
-    { href: "/letters", label: "All letters", icon: Files },
-    { href: "/review", label: "Human review", icon: ClipboardCheck },
-    { href: "/inbox", label: "Inbox", icon: Inbox },
-    { href: "/analytics", label: "Analytics", icon: BarChart3 },
-    { href: "/audit", label: "Audit log", icon: ScrollText },
-  ];
+  if (role === "super_admin") {
+    return [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/admin/organizations", label: "Organizations", icon: Building2 },
+    ];
+  }
+  if (role === "org_admin") {
+    return [
+      ...organizationWork,
+      { href: "/org/staff", label: "Users", icon: Users },
+    ];
+  }
+  return [...organizationWork, { href: "/org/staff", label: "Users", icon: Users }];
 }
 
 /* ------------------------------------------------------------------ */

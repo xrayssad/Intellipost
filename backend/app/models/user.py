@@ -5,7 +5,10 @@ import enum
 
 class UserRole(str, enum.Enum):
     super_admin = "super_admin"
+    org_admin = "org_admin"
+    org_head = "org_head"
     registrar = "registrar"
+    department_head = "department_head"
     officer = "officer"
     auditor = "auditor"
 

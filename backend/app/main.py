@@ -1,8 +1,18 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.database import engine, Base, ensure_letter_columns
-from app.models import Institution, Department, User, Letter, RoutingLog, AuditLog, Notification  # noqa
-from app.routers import letters, auth, org, analytics, admin, notifications, audit
+from app.models import (  # noqa
+    Institution,
+    Department,
+    User,
+    Letter,
+    RoutingLog,
+    AuditLog,
+    Notification,
+    ApprovalTemplateStep,
+    LetterApproval,
+)
+from app.routers import letters, auth, org, analytics, admin, notifications, audit, office
 
 Base.metadata.create_all(bind=engine)
 ensure_letter_columns()
@@ -22,6 +32,7 @@ app.include_router(analytics.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
 app.include_router(notifications.router, prefix="/api/v1")
 app.include_router(audit.router, prefix="/api/v1")
+app.include_router(office.router, prefix="/api/v1")
 
 @app.get("/")
 def root():

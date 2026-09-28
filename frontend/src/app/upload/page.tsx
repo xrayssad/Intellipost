@@ -52,8 +52,7 @@ export default function UploadPage() {
     try {
       const { data } = await letterApi.classify(letter.id, text);
       setLetter(data);
-      if (data.suggested_department_id)
-        setDeptId(data.suggested_department_id);
+      setDeptId(data.suggested_department_id || "");
     } catch (e: unknown) {
       setError(getErrorMessage(e, "Classification failed"));
     } finally {
@@ -89,7 +88,7 @@ export default function UploadPage() {
             <input
               type="file"
               className="hidden"
-              accept=".pdf,.jpg,.jpeg,.png"
+              accept=".pdf,.jpg,.jpeg,.png,.tiff,.tif,.bmp"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
             />
           </label>
@@ -135,10 +134,13 @@ export default function UploadPage() {
             {letter.summary ? (
               <p className="mt-3 text-sm text-gray-800">{letter.summary}</p>
             ) : null}
-            {(letter.requires_human_check ||
-              (letter.ai_confidence_score || 0) < 0.8) && (
+            {!letter.suggested_department_id ? (
               <p className="mt-3 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
-                Human review required. The suggestion does not route the letter.
+                No department on this list matches the document. The suggestion was left empty. Choose a department yourself, or do not route it.
+              </p>
+            ) : (
+              <p className="mt-3 rounded-lg bg-[#E8F6EF] px-3 py-2 text-sm font-medium text-[#206244]">
+                Suggested from the document: {letter.suggested_department}. A person still confirms before it is routed.
               </p>
             )}
             <div className="mt-3 rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">

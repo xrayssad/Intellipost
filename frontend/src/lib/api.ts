@@ -32,6 +32,7 @@ type ListParams = {
   department_id?: number;
   urgency?: string;
   q?: string;
+  box?: "sent" | "inbox";
   skip?: number;
   limit?: number;
 };
@@ -39,6 +40,11 @@ type ListParams = {
 export const letterApi = {
   upload: (formData: FormData) =>
     api.post("/letters/upload", formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    }),
+
+  sendToOrganization: (formData: FormData) =>
+    api.post("/letters/send", formData, {
       headers: { "Content-Type": "multipart/form-data" },
     }),
 
@@ -50,6 +56,7 @@ export const letterApi = {
         safe.department_id = params.department_id;
       if (params.urgency) safe.urgency = params.urgency;
       if (params.q) safe.q = params.q;
+      if (params.box) safe.box = params.box;
       if (params.skip != null) safe.skip = params.skip;
       if (params.limit != null) safe.limit = params.limit;
     }
@@ -57,6 +64,30 @@ export const letterApi = {
   },
 
   get: (id: number) => api.get(`/letters/${id}`),
+
+  track: (id: number) =>
+    api.get<{
+      current_label: string;
+      can_decide: boolean;
+      can_assign: boolean;
+      pending_step_id: number | null;
+      steps: {
+        key: string;
+        label: string;
+        detail: string;
+        state: "done" | "current" | "upcoming" | "rejected";
+        at?: string | null;
+      }[];
+    }>(`/letters/${id}/track`),
+
+  setApprovals: (id: number, steps: { assignee_id: number; title: string }[]) =>
+    api.post(`/letters/${id}/approvals`, { steps }),
+
+  decideApproval: (
+    id: number,
+    stepId: number,
+    body: { decision: "approved" | "rejected"; comment?: string },
+  ) => api.post(`/letters/${id}/approvals/${stepId}/decide`, body),
 
   classify: (id: number, extracted_text: string) => {
     const fd = new FormData();
@@ -213,6 +244,67 @@ export const adminApi = {
     role: string;
     department_id?: number | null;
   }) => api.post("/admin/users", body),
+  organizations: () => api.get("/admin/organizations"),
+  createOrganization: (body: {
+    name: string;
+    address?: string;
+    admin_full_name: string;
+    admin_email: string;
+    admin_password: string;
+  }) => api.post("/admin/organizations", body),
+  createOrganizationDepartment: (
+    orgId: number,
+    body: { name: string; description?: string },
+  ) => api.post(`/admin/organizations/${orgId}/departments`, body),
+};
+
+export const officeApi = {
+  organizations: () =>
+    api.get<{ id: number; name: string; address?: string }[]>("/office/organizations"),
+  departments: () =>
+    api.get<{ id: number; name: string; description?: string | null }[]>("/office/departments"),
+  staff: () =>
+    api.get<
+      {
+        id: number;
+        full_name: string;
+        email: string;
+        role: string;
+        department_id: number | null;
+      }[]
+    >("/office/staff"),
+  createStaff: (body: {
+    full_name: string;
+    email: string;
+    password: string;
+    role: "auditor" | "officer" | "department_head" | "org_head" | "registrar";
+    department_id?: number | null;
+  }) => api.post("/office/staff", body),
+  createDepartment: (body: { name: string; description?: string }) =>
+    api.post("/office/departments", body),
+  members: () =>
+    api.get<
+      {
+        id: number;
+        full_name: string;
+        email: string;
+        role: string;
+        role_label: string;
+        department_id: number | null;
+      }[]
+    >("/office/members"),
+  workflow: () =>
+    api.get<
+      {
+        id: number;
+        step_order: number;
+        assignee_id: number;
+        assignee_name: string;
+        title: string;
+      }[]
+    >("/office/workflow"),
+  saveWorkflow: (steps: { assignee_id: number; title: string }[]) =>
+    api.put("/office/workflow", { steps }),
 };
 
 
