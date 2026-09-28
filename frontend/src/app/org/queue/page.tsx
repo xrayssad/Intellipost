@@ -7,6 +7,7 @@ import MainLayout from "@/components/layout/MainLayout";
 import { Pager, usePaged } from "@/components/ui/Pager";
 import { StatGrid } from "@/components/ui/StatGrid";
 import { letterApi } from "@/lib/api";
+import { LetterSubject } from "@/components/letters/ConfidentialMark";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 
@@ -58,7 +59,7 @@ export default function ApprovalQueuePage() {
                       {letter.reference_number}
                     </Link>
                   </td>
-                  <td className="px-4 py-3">{letter.subject || "No subject"}</td>
+                  <td className="px-4 py-3"><LetterSubject letter={letter} /></td>
                   <td className="px-4 py-3 text-[#206244]">{letter.current_stage || letter.status}</td>
                   <td className="px-4 py-3 text-gray-500">{formatDate(letter.created_at)}</td>
                 </tr>

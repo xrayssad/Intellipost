@@ -28,6 +28,8 @@ export interface Letter {
   receiving_institution?: string;
   institution_id?: number;
   current_stage?: string;
+  is_confidential?: boolean;
+  body_hidden?: boolean;
 
   /* Aliases za nyuma-compatible (frontend inazitumia) */
   sender?: string;

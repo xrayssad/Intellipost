@@ -38,6 +38,7 @@ class Letter(Base):
     assigned_officer_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     ai_confidence_score = Column(Float, nullable=True)
     requires_human_check = Column(Boolean, default=True)
+    is_confidential = Column(Boolean, default=False, nullable=False, server_default="false")
 
     original_language = Column(String(20), nullable=True)
     summary = Column(Text, nullable=True)

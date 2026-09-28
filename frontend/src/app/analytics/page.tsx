@@ -12,7 +12,9 @@ import {
   Line,
   LineChart,
 } from "recharts";
+import { Download } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
+import { PlatformAnalytics } from "@/components/platform/PlatformPanels";
 import { api } from "@/lib/api";
 
 type Summary = {
@@ -38,9 +40,12 @@ type DeptInsight = {
   recommendation: string;
 };
 
+type BriefItem = { key: string; title: string; sentence: string };
+
 type Insights = {
   headline: string;
   departments: DeptInsight[];
+  brief?: BriefItem[];
 };
 
 const STATUS_NOTES: Record<string, string> = {
@@ -91,11 +96,37 @@ function deptNote(dept: DeptInsight) {
 }
 
 export default function AnalyticsPage() {
+  const [role, setRole] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      setRole(JSON.parse(localStorage.getItem("intellipost.user") || "null")?.role || null);
+    } catch {
+      setRole(null);
+    }
+    setReady(true);
+  }, []);
+
+  if (!ready) {
+    return (
+      <MainLayout title="Analytics">
+        <p className="text-sm text-gray-500">Loading…</p>
+      </MainLayout>
+    );
+  }
+  if (role === "super_admin") return <PlatformAnalytics />;
+  return <OfficeAnalytics />;
+}
+
+function OfficeAnalytics() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [series, setSeries] = useState<TimeseriesPoint[]>([]);
   const [insights, setInsights] = useState<Insights | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -159,6 +190,27 @@ export default function AnalyticsPage() {
       }))
     : [];
 
+  async function downloadReport() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const res = await api.get("/report", { responseType: "blob" });
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `intellipost-office-report-${stamp}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setExportError("Could not download the office report.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const deptData = (insights?.departments || []).map((dept) => ({
     name: dept.department,
     count: dept.letters,
@@ -179,6 +231,33 @@ export default function AnalyticsPage() {
         </div>
       ) : summary ? (
         <div className="space-y-6">
+          <section className="rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Office brief</p>
+                <h2 className="font-display mt-1 text-xl text-gray-900">What to do before the next deadline</h2>
+              </div>
+              <button
+                type="button"
+                onClick={downloadReport}
+                disabled={exporting}
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#36A372] px-4 text-sm font-medium text-white transition-colors hover:bg-[#2F8E63] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Download size={16} className="text-white" strokeWidth={1.65} />
+                {exporting ? "Preparing…" : "Download PDF"}
+              </button>
+            </div>
+            {exportError ? <p className="mt-3 text-sm text-red-700">{exportError}</p> : null}
+            <ol className="mt-5 space-y-4">
+              {(insights?.brief || []).map((item) => (
+                <li key={item.key} className="border-l-2 border-[#36A372] pl-4">
+                  <p className="text-xs font-medium text-[#206244]">{item.title}</p>
+                  <p className="mt-1 text-sm leading-6 text-gray-900">{item.sentence}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <Kpi label="Total letters" value={summary.total} />
             <Kpi label="Backlog" value={summary.backlog} accent />

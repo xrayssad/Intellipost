@@ -14,6 +14,7 @@ export default function UploadPage() {
   const [text, setText] = useState("");
   const [depts, setDepts] = useState<{ id: number; name: string }[]>([]);
   const [deptId, setDeptId] = useState<number | "">("");
+  const [confidential, setConfidential] = useState(false);
   const [loading, setLoading] = useState("");
   const [error, setError] = useState("");
 
@@ -30,6 +31,7 @@ export default function UploadPage() {
     setError("");
     const fd = new FormData();
     fd.append("file", file);
+    fd.append("confidential", confidential ? "true" : "false");
     try {
       const { data } = await letterApi.upload(fd);
       setLetter(data);
@@ -91,6 +93,20 @@ export default function UploadPage() {
               accept=".pdf,.jpg,.jpeg,.png,.tiff,.tif,.bmp"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
             />
+          </label>
+          <label className="mt-4 flex items-start gap-3 rounded-lg border border-gray-200 bg-[#F0EBE9] px-3 py-3 text-sm">
+            <input
+              type="checkbox"
+              checked={confidential}
+              onChange={(e) => setConfidential(e.target.checked)}
+              className="mt-1"
+            />
+            <span>
+              <span className="font-medium text-gray-900">Confidential</span>
+              <span className="mt-1 block text-xs font-normal text-gray-600">
+                You can still read it after upload. Other people see only the cover unless they head this organization, work in the department it is routed to, or sit on the approval path.
+              </span>
+            </span>
           </label>
           <button
             onClick={doUpload}

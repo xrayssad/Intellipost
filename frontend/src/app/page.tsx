@@ -2,13 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Files, Clock3, CircleCheck, TriangleAlert, ArrowRight, Building2, Send, Users } from "lucide-react";
+import { Files, Clock3, CircleCheck, TriangleAlert, ArrowRight, FileText } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
 import { AppIcon, IconWell } from "@/components/ui/AppIcon";
-import { Pager, usePaged } from "@/components/ui/Pager";
-import { StatGrid } from "@/components/ui/StatGrid";
-import { Tabs } from "@/components/ui/Tabs";
-import { adminApi, letterApi } from "@/lib/api";
+import { PlatformStats, usePlatformReport } from "@/components/platform/PlatformPanels";
+import { letterApi } from "@/lib/api";
+import { LetterSubject } from "@/components/letters/ConfidentialMark";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 
@@ -37,112 +36,37 @@ export default function DashboardPage() {
 }
 
 function PlatformDashboard() {
-  const [orgs, setOrgs] = useState<
-    { id: number; name: string; admin: { full_name: string } | null; departments: { id: number }[]; letters_received?: number; letters_sent?: number }[]
-  >([]);
-  const [moving, setMoving] = useState<Letter[]>([]);
-  const [tab, setTab] = useState("organizations");
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    Promise.all([adminApi.organizations(), letterApi.list({ box: "between" })])
-      .then(([orgRes, letterRes]) => {
-        setOrgs(orgRes.data);
-        setMoving(letterRes.data);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, []);
-
-  const orgPage = usePaged(orgs);
-  const letterPage = usePaged(moving);
-  const departments = orgs.reduce((sum, org) => sum + org.departments.length, 0);
-
+  const { report, error, loading } = usePlatformReport();
   return (
-    <MainLayout title="Platform" subtitle="All organizations, and the letters that move between them">
-      <StatGrid
-        items={[
-          { label: "Organizations", value: orgs.length, icon: Building2 },
-          { label: "Departments", value: departments, icon: Files },
-          { label: "Letters between offices", value: moving.length, icon: Send },
-          { label: "Without an admin", value: orgs.filter((org) => !org.admin).length, icon: Users },
-        ]}
-      />
-      <div className="mb-4">
-        <Tabs
-          tabs={[
-            { id: "organizations", label: "Organizations" },
-            { id: "between", label: "Between organizations" },
-          ]}
-          value={tab}
-          onChange={setTab}
-        />
-      </div>
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-        {tab === "organizations" ? (
-          <>
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
-                <tr>
-                  <th className="px-4 py-3">Organization</th>
-                  <th className="px-4 py-3">Admin</th>
-                  <th className="px-4 py-3">Departments</th>
-                  <th className="px-4 py-3">Received</th>
-                  <th className="px-4 py-3">Sent out</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">Loading…</td></tr>
-                ) : orgPage.slice.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-8 text-center text-gray-500">No organizations yet.</td></tr>
-                ) : (
-                  orgPage.slice.map((org) => (
-                    <tr key={org.id} className="border-t border-gray-100">
-                      <td className="px-4 py-3 font-medium">{org.name}</td>
-                      <td className="px-4 py-3">{org.admin?.full_name || "Not assigned"}</td>
-                      <td className="px-4 py-3">{org.departments.length}</td>
-                      <td className="px-4 py-3">{org.letters_received ?? 0}</td>
-                      <td className="px-4 py-3">{org.letters_sent ?? 0}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-            <Pager {...orgPage} onPage={orgPage.setPage} />
-          </>
-        ) : (
-          <>
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
-                <tr>
-                  <th className="px-4 py-3">Reference</th>
-                  <th className="px-4 py-3">From</th>
-                  <th className="px-4 py-3">To</th>
-                  <th className="px-4 py-3">Where it is</th>
-                </tr>
-              </thead>
-              <tbody>
-                {letterPage.slice.length === 0 ? (
-                  <tr><td colSpan={4} className="px-4 py-8 text-center text-gray-500">No letter has been sent from one organization to another yet.</td></tr>
-                ) : (
-                  letterPage.slice.map((letter) => (
-                    <tr key={letter.id} className="border-t border-gray-100">
-                      <td className="px-4 py-3">
-                        <Link href={`/letters/${letter.id}`} className="ref-id font-medium text-[#36A372]">{letter.reference_number}</Link>
-                      </td>
-                      <td className="px-4 py-3">{letter.source_institution || "—"}</td>
-                      <td className="px-4 py-3">{letter.receiving_institution || "—"}</td>
-                      <td className="px-4 py-3 text-[#206244]">{letter.current_stage || letter.status}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-            <Pager {...letterPage} onPage={letterPage.setPage} />
-          </>
-        )}
-      </div>
+    <MainLayout title="Platform" subtitle="Who has joined. Not what they write.">
+      <Link
+        href="/report"
+        className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-5 py-4"
+      >
+        <span>
+          <span className="block text-sm font-medium text-gray-900">Platform report</span>
+          <span className="block text-sm text-gray-500">
+            Registered, approved, pending, and removed. No letter contents.
+          </span>
+        </span>
+        <span className="inline-flex h-10 items-center rounded-lg bg-[#36A372] px-4 text-sm font-medium text-white">
+          Open report
+        </span>
+      </Link>
+      {error ? <p className="mb-4 text-sm text-red-700">{error}</p> : null}
+      {loading || !report ? (
+        <p className="text-sm text-gray-500">Loading…</p>
+      ) : (
+        <>
+          <PlatformStats report={report} />
+          <section className="rounded-xl border border-gray-200 bg-white p-5">
+            <p className="text-sm leading-6 text-gray-800">{report.headline}</p>
+            <Link href="/admin/organizations" className="mt-4 inline-flex text-sm font-medium text-[#206244]">
+              Review organization requests
+            </Link>
+          </section>
+        </>
+      )}
     </MainLayout>
   );
 }
@@ -170,6 +94,7 @@ function OfficeDashboard() {
 
   return (
     <MainLayout title="Dashboard" subtitle="This organization’s letters">
+      <ReportBanner />
       <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="Total Letters" value={stats.total} icon={Files} />
         <StatCard title="Pending Review" value={stats.pending} icon={Clock3} />
@@ -212,7 +137,7 @@ function OfficeDashboard() {
                         {letter.reference_number}
                       </Link>
                     </td>
-                    <td className="max-w-xs truncate px-6 py-3">{letter.subject || "—"}</td>
+                    <td className="max-w-xs px-6 py-3"><LetterSubject letter={letter} /></td>
                     <td className="px-6 py-3 capitalize">
                       {letter.suggested_department?.replace("_", " ") || "—"}
                     </td>
@@ -227,6 +152,26 @@ function OfficeDashboard() {
         )}
       </div>
     </MainLayout>
+  );
+}
+
+function ReportBanner() {
+  return (
+    <Link
+      href="/report"
+      className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-5 py-4"
+    >
+      <span className="flex items-center gap-3">
+        <FileText size={20} className="text-[#36A372]" strokeWidth={1.65} />
+        <span>
+          <span className="block text-sm font-medium text-gray-900">Office report</span>
+          <span className="block text-sm text-gray-500">Download the PDF of what this office should do next.</span>
+        </span>
+      </span>
+      <span className="inline-flex h-10 items-center rounded-lg bg-[#36A372] px-4 text-sm font-medium text-white">
+        Open report
+      </span>
+    </Link>
   );
 }
 

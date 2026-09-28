@@ -8,6 +8,7 @@ import MainLayout from "@/components/layout/MainLayout";
 import { Pager, usePaged } from "@/components/ui/Pager";
 import { StatGrid } from "@/components/ui/StatGrid";
 import { letterApi, orgApi } from "@/lib/api";
+import { LetterSubject } from "@/components/letters/ConfidentialMark";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 import { getErrorMessage } from "@/types/api";
@@ -117,7 +118,7 @@ export default function DepartmentDeskPage() {
                       {letter.reference_number}
                     </Link>
                   </td>
-                  <td className="px-4 py-3">{letter.subject || "No subject"}</td>
+                  <td className="px-4 py-3"><LetterSubject letter={letter} /></td>
                   <td className="px-4 py-3 text-gray-600">{letter.source_institution || letter.sender_name || "—"}</td>
                   <td className="px-4 py-3 capitalize">{letter.status.replaceAll("_", " ")}</td>
                   <td className="px-4 py-3 text-[#206244]">{letter.current_stage || "—"}</td>

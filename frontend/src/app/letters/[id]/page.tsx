@@ -19,6 +19,7 @@ import StatusActions from "@/components/letters/StatusActions";
 import ResponsePanel from "@/components/letters/ResponsePanel";
 import LetterTimeline from "@/components/letters/LetterTimeline";
 import LetterJourney from "@/components/letters/LetterJourney";
+import { ConfidentialBadge } from "@/components/letters/ConfidentialMark";
 import { Letter } from "@/types/letter";
 import { formatDate } from "@/lib/utils";
 
@@ -165,7 +166,15 @@ export default function LetterDetailPage() {
             <div className="mb-5 flex items-center gap-2">
               <AppIcon icon={Brain} size={20} />
               <h3 className="font-semibold text-gray-900">AI Analysis Results</h3>
+              {letter.is_confidential ? <ConfidentialBadge /> : null}
             </div>
+            {letter.is_confidential ? (
+              <p className="mb-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm text-[#1C1917]">
+                {letter.body_hidden
+                  ? "You can see the cover only. The text, sender, and file stay hidden. The head of the receiving organization, the department it is routed to, and anyone on the approval path can open the letter."
+                  : "You can read this confidential letter. Other people in the office see only the cover: reference, status, and where it sits."}
+              </p>
+            ) : null}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <InfoRow label="Reference" value={letter.reference_number} />
               <InfoRow label="Confidence" value={confidencePct} />
@@ -202,7 +211,7 @@ export default function LetterDetailPage() {
                 value={letter.sla_deadline ? formatDate(letter.sla_deadline) : "—"}
               />
             </div>
-            {letter.summary ? (
+            {letter.summary && !letter.body_hidden ? (
               <p className="mt-4 text-sm text-gray-800">{letter.summary}</p>
             ) : null}
             {letter.ai_confidence_score != null && !letter.suggested_department_id ? (
@@ -216,7 +225,7 @@ export default function LetterDetailPage() {
                 Human review required. AI suggests; a registrar confirms.
               </p>
             ) : null}
-            {letter.routing_reason_sw || letter.routing_reason_en ? (
+            {!letter.body_hidden && (letter.routing_reason_sw || letter.routing_reason_en) ? (
               <div className="mt-4 rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">
                 <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
                   Sababu za usambazaji
@@ -238,12 +247,18 @@ export default function LetterDetailPage() {
                 Extracted Text (OCR)
               </h3>
             </div>
-            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-4 text-sm text-gray-700">
-              {letter.extracted_text || "No text extracted."}
-            </div>
+            {letter.body_hidden ? (
+              <p className="rounded-lg bg-[#F0EBE9] px-4 py-6 text-sm text-[#1C1917]">
+                The extracted text is hidden for this account.
+              </p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-4 text-sm text-gray-700">
+                {letter.extracted_text || "No text extracted."}
+              </div>
+            )}
           </div>
 
-          {canManage ? <ResponsePanel letterId={letter.id} /> : null}
+          {canManage && !letter.body_hidden ? <ResponsePanel letterId={letter.id} /> : null}
 
           <LetterTimeline letterId={letter.id} />
         </div>

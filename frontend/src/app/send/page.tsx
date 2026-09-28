@@ -19,6 +19,7 @@ export default function SendPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [targetId, setTargetId] = useState<number | "">("");
   const [departmentId, setDepartmentId] = useState<number | "">("");
+  const [confidential, setConfidential] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -47,6 +48,7 @@ export default function SendPage() {
     formData.append("scope", scope);
     if (scope === "external") formData.append("target_institution_id", String(targetId));
     if (scope === "internal") formData.append("department_id", String(departmentId));
+    formData.append("confidential", confidential ? "true" : "false");
     try {
       await letterApi.sendToOrganization(formData);
       router.push("/sent");
@@ -118,6 +120,21 @@ export default function SendPage() {
             </select>
           </label>
         )}
+
+        <label className="mt-5 flex items-start gap-3 rounded-lg border border-gray-200 bg-[#F0EBE9] px-3 py-3 text-sm">
+          <input
+            type="checkbox"
+            checked={confidential}
+            onChange={(e) => setConfidential(e.target.checked)}
+            className="mt-1"
+          />
+          <span>
+            <span className="font-medium text-gray-900">Confidential</span>
+            <span className="mt-1 block text-xs font-normal text-gray-600">
+              The head of the receiving organization, the department it is routed to, and anyone on the approval path can read the letter. Everyone else sees the cover only: reference, status, and where it sits.
+            </span>
+          </span>
+        </label>
 
         <label className="mt-5 flex cursor-pointer flex-col items-center rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center">
           <AppIcon icon={FileUp} size={28} />

@@ -20,6 +20,15 @@ api.interceptors.request.use((config) => {
 export const authApi = {
   login: (email: string, password: string) =>
     api.post("/auth/login", { email, password }),
+  registerOrganization: (body: {
+    organization_name: string;
+    description: string;
+    location: string;
+    admin_full_name: string;
+    email: string;
+    password: string;
+    confirm_password: string;
+  }) => api.post("/auth/register-organization", body),
   me: () => api.get("/auth/me"),
 };
 
@@ -244,18 +253,17 @@ export const adminApi = {
     role: string;
     department_id?: number | null;
   }) => api.post("/admin/users", body),
-  organizations: () => api.get("/admin/organizations"),
-  createOrganization: (body: {
-    name: string;
-    address?: string;
-    admin_full_name: string;
-    admin_email: string;
-    admin_password: string;
-  }) => api.post("/admin/organizations", body),
-  createOrganizationDepartment: (
-    orgId: number,
-    body: { name: string; description?: string },
-  ) => api.post(`/admin/organizations/${orgId}/departments`, body),
+  organizations: (status?: string) =>
+    api.get("/admin/organizations", { params: status ? { status } : {} }),
+  updateOrganization: (
+    id: number,
+    body: { name: string; description: string; location: string },
+  ) => api.patch(`/admin/organizations/${id}`, body),
+  approveOrganization: (id: number) => api.post(`/admin/organizations/${id}/approve`),
+  rejectOrganization: (id: number, note: string) =>
+    api.post(`/admin/organizations/${id}/reject`, { note }),
+  deleteOrganization: (id: number) => api.delete(`/admin/organizations/${id}`),
+  platformReport: () => api.get("/admin/platform-report"),
 };
 
 export const officeApi = {

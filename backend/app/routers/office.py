@@ -50,7 +50,11 @@ def other_organizations(db: Session = Depends(get_db), user: User = Depends(get_
     _require_office(user)
     rows = (
         db.query(Institution)
-        .filter(Institution.id != user.institution_id)
+        .filter(
+            Institution.id != user.institution_id,
+            Institution.status == "approved",
+            Institution.is_platform.is_(False),
+        )
         .order_by(Institution.name)
         .all()
     )

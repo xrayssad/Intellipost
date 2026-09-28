@@ -8,6 +8,7 @@ pydantic-settings
 python-jose[cryptography]
 passlib[bcrypt]
 pillow
+reportlab
 pytesseract
 python-dotenv
 email-validator

@@ -11,6 +11,7 @@ import {
   Inbox,
   BarChart3,
   ScrollText,
+  FileText,
   LogOut,
   Building2,
   Send,
@@ -30,6 +31,7 @@ const organizationWork: Item[] = [
   { href: "/inbox", label: "Inbox", icon: Inbox },
   { href: "/departments", label: "Departments", icon: Building2 },
   { href: "/analytics", label: "Analytics", icon: BarChart3 },
+  { href: "/report", label: "Office report", icon: FileText },
   { href: "/audit", label: "Audit log", icon: ScrollText },
   { href: "/send", label: "Send letter", icon: Send },
   { href: "/sent", label: "Sent", icon: FileUp },
@@ -41,6 +43,7 @@ function roleItems(role?: string): Item[] {
       { href: "/inbox", label: "Inbox", icon: Inbox },
       { href: "/letters", label: "Letters", icon: Files },
       { href: "/org/queue", label: "My approvals", icon: ListChecks },
+      { href: "/report", label: "Office report", icon: FileText },
     ];
   }
   if (role === "org_head") {
@@ -55,6 +58,7 @@ function roleItems(role?: string): Item[] {
       { href: "/", label: "Dashboard", icon: LayoutDashboard },
       { href: "/letters", label: "Letters", icon: Files },
       { href: "/analytics", label: "Analytics", icon: BarChart3 },
+      { href: "/report", label: "Office report", icon: FileText },
       { href: "/audit", label: "Audit log", icon: ScrollText },
     ];
   }
@@ -62,6 +66,8 @@ function roleItems(role?: string): Item[] {
     return [
       { href: "/", label: "Dashboard", icon: LayoutDashboard },
       { href: "/admin/organizations", label: "Organizations", icon: Building2 },
+      { href: "/analytics", label: "Analytics", icon: BarChart3 },
+      { href: "/report", label: "Platform report", icon: FileText },
     ];
   }
   if (role === "org_admin") {

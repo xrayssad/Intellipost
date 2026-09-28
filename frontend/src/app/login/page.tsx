@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff } from "lucide-react";
 import { LogoMark } from "@/components/ui/AppIcon";
 import { authApi } from "@/lib/api";
+import { getErrorMessage } from "@/types/api";
 import { notifyUserChanged } from "@/components/layout/NavLinks";
 
 type Slide = {
@@ -49,10 +51,8 @@ export default function LoginPage() {
       localStorage.setItem("intellipost.user", JSON.stringify(data.user));
       notifyUserChanged();
       router.push(data.user.role === "officer" ? "/inbox" : "/");
-    } catch {
-      setError(
-        "Invalid email or password. Confirm the API is running on port 8000."
-      );
+    } catch (err) {
+      setError(getErrorMessage(err, "Invalid email or password. Confirm the API is running on port 8000."));
     } finally {
       setLoading(false);
     }
@@ -145,6 +145,12 @@ export default function LoginPage() {
               </p>
             ) : null}
 
+            <p className="text-center text-sm text-gray-500">
+              Organization not on the platform yet?{" "}
+              <Link href="/register" className="font-medium text-[#206244]">
+                Register it
+              </Link>
+            </p>
             <button
               type="submit"
               disabled={loading}

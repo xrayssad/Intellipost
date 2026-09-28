@@ -32,11 +32,58 @@ def ensure_letter_columns():
         statements.append("ALTER TABLE letters ADD COLUMN classification_engine VARCHAR(32)")
     if "source_institution_id" not in present:
         statements.append("ALTER TABLE letters ADD COLUMN source_institution_id INTEGER REFERENCES institutions(id)")
+    if "is_confidential" not in present:
+        statements.append("ALTER TABLE letters ADD COLUMN is_confidential BOOLEAN NOT NULL DEFAULT FALSE")
     if statements:
         with engine.begin() as connection:
             for statement in statements:
                 connection.execute(text(statement))
+    _ensure_organization_columns()
     _ensure_role_labels()
+
+
+def _ensure_organization_columns():
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    if "institutions" not in inspector.get_table_names():
+        return
+    present = {column["name"] for column in inspector.get_columns("institutions")}
+    user_columns = {column["name"] for column in inspector.get_columns("users")} if "users" in inspector.get_table_names() else set()
+    statements = []
+    if "description" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN description TEXT")
+    if "location" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN location VARCHAR(255)")
+    if "status" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'")
+    if "review_note" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN review_note TEXT")
+    if "reviewed_at" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN reviewed_at TIMESTAMPTZ")
+    if "deleted_at" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN deleted_at TIMESTAMPTZ")
+    if "is_platform" not in present:
+        statements.append("ALTER TABLE institutions ADD COLUMN is_platform BOOLEAN NOT NULL DEFAULT FALSE")
+    if "is_active" not in user_columns and "users" in inspector.get_table_names():
+        statements.append("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
+    if statements:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.execute(text(statement))
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE institutions SET is_platform = TRUE "
+                "WHERE id IN (SELECT institution_id FROM users WHERE role = 'super_admin')"
+            )
+        )
+        connection.execute(
+            text(
+                "UPDATE institutions SET location = address "
+                "WHERE location IS NULL AND address IS NOT NULL AND is_platform = FALSE"
+            )
+        )
 
 
 def _ensure_role_labels():

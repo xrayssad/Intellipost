@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import Optional
@@ -7,8 +9,8 @@ from app.core.security import get_current_user, hash_password
 from app.models.user import User, UserRole
 from app.models.department import Department
 from app.models.institution import Institution
-from app.models.letter import Letter
-from sqlalchemy import func
+from app.services.notification_service import notify
+from app.services.platform_report import build_platform_report
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -178,105 +180,177 @@ def create_department(
     return {"id": d.id, "name": d.name}
 
 
-class OrganizationCreate(BaseModel):
+class OrganizationUpdate(BaseModel):
     name: str
-    address: Optional[str] = None
-    admin_full_name: str
-    admin_email: EmailStr
-    admin_password: str
+    description: str
+    location: str
 
 
-def _org_out(db: Session, inst: Institution) -> dict:
-    admin = (
+class RejectOrganization(BaseModel):
+    note: Optional[str] = None
+
+
+def _customer_org(db: Session, org_id: int) -> Institution:
+    inst = (
+        db.query(Institution)
+        .filter(Institution.id == org_id, Institution.is_platform.is_(False))
+        .first()
+    )
+    if not inst:
+        raise HTTPException(404, "Organization not found")
+    return inst
+
+
+def _org_admin(db: Session, inst: Institution) -> Optional[User]:
+    return (
         db.query(User)
         .filter(User.institution_id == inst.id, User.role == UserRole.org_admin)
         .order_by(User.id)
         .first()
     )
-    departments = (
-        db.query(Department)
-        .filter(Department.institution_id == inst.id)
-        .order_by(Department.name)
-        .all()
-    )
-    received = (
-        db.query(func.count(Letter.id)).filter(Letter.institution_id == inst.id).scalar() or 0
-    )
-    sent_out = (
-        db.query(func.count(Letter.id))
-        .filter(Letter.source_institution_id == inst.id, Letter.institution_id != inst.id)
-        .scalar()
-        or 0
-    )
+
+
+def _org_out(db: Session, inst: Institution) -> dict:
+    admin = _org_admin(db, inst)
     return {
         "id": inst.id,
         "name": inst.name,
-        "address": inst.address,
+        "description": inst.description,
+        "location": inst.location or inst.address,
+        "status": inst.status or "approved",
+        "review_note": inst.review_note,
+        "created_at": inst.created_at,
+        "reviewed_at": inst.reviewed_at,
         "admin": None
         if not admin
-        else {"id": admin.id, "full_name": admin.full_name, "email": admin.email},
-        "departments": [
-            {"id": d.id, "name": d.name, "description": d.description} for d in departments
-        ],
-        "letters_received": received,
-        "letters_sent": sent_out,
+        else {"full_name": admin.full_name, "email": admin.email},
     }
 
 
 @router.get("/organizations")
-def list_organizations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _require_super_admin(user)
-    rows = db.query(Institution).order_by(Institution.name).all()
-    return [_org_out(db, inst) for inst in rows]
-
-
-@router.post("/organizations")
-def create_organization(
-    body: OrganizationCreate,
+def list_organizations(
+    status: Optional[str] = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     _require_super_admin(user)
-    if len(body.admin_password) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
-    existing = db.query(User).filter(User.email == body.admin_email.lower()).first()
-    if existing:
-        raise HTTPException(400, "Email already exists")
-    inst = Institution(name=body.name.strip(), address=(body.address or "").strip() or None)
-    db.add(inst)
-    db.flush()
-    admin = User(
-        institution_id=inst.id,
-        full_name=body.admin_full_name.strip(),
-        email=body.admin_email.lower(),
-        password_hash=hash_password(body.admin_password),
-        role=UserRole.org_admin,
-    )
-    db.add(admin)
+    query = db.query(Institution).filter(Institution.is_platform.is_(False))
+    if status:
+        query = query.filter(Institution.status == status)
+    rows = query.order_by(Institution.created_at.desc()).all()
+    return [_org_out(db, inst) for inst in rows]
+
+
+@router.get("/platform-report")
+def platform_report(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _require_super_admin(user)
+    return build_platform_report(db)
+
+
+@router.patch("/organizations/{org_id}")
+def update_organization(
+    org_id: int,
+    body: OrganizationUpdate,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_super_admin(user)
+    inst = _customer_org(db, org_id)
+    if inst.status == "deleted":
+        raise HTTPException(400, "A removed organization cannot be edited.")
+    name = body.name.strip()
+    description = body.description.strip()
+    location = body.location.strip()
+    if not name or not description or not location:
+        raise HTTPException(400, "Name, description, and location are required.")
+    inst.name = name
+    inst.description = description
+    inst.location = location
+    inst.address = location
     db.commit()
     db.refresh(inst)
     return _org_out(db, inst)
 
 
-@router.post("/organizations/{org_id}/departments")
-def create_organization_department(
+@router.post("/organizations/{org_id}/approve")
+def approve_organization(
     org_id: int,
-    body: DepartmentCreate,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     _require_super_admin(user)
-    inst = db.query(Institution).filter(Institution.id == org_id).first()
-    if not inst:
-        raise HTTPException(404, "Organization not found")
-    if not body.name.strip():
-        raise HTTPException(400, "Department name is required")
-    row = Department(
-        institution_id=inst.id,
-        name=body.name.strip(),
-        description=(body.description or "").strip() or None,
-    )
-    db.add(row)
+    inst = _customer_org(db, org_id)
+    if inst.status != "pending":
+        raise HTTPException(400, "Only a pending request can be approved.")
+    inst.status = "approved"
+    inst.reviewed_at = datetime.now(timezone.utc)
+    inst.review_note = None
+    admin = _org_admin(db, inst)
+    if admin:
+        admin.is_active = True
+        notify(
+            db,
+            admin.id,
+            f"{inst.name} is approved",
+            "You can sign in and set up the office. No email was sent.",
+            link="/",
+        )
     db.commit()
-    db.refresh(row)
-    return {"id": row.id, "name": row.name, "description": row.description}
+    db.refresh(inst)
+    return _org_out(db, inst)
+
+
+@router.post("/organizations/{org_id}/reject")
+def reject_organization(
+    org_id: int,
+    body: RejectOrganization,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_super_admin(user)
+    inst = _customer_org(db, org_id)
+    if inst.status != "pending":
+        raise HTTPException(400, "Only a pending request can be rejected.")
+    note = (body.note or "").strip() or "The platform admin did not approve this registration."
+    inst.status = "rejected"
+    inst.review_note = note
+    inst.reviewed_at = datetime.now(timezone.utc)
+    admin = _org_admin(db, inst)
+    if admin:
+        admin.is_active = False
+        notify(
+            db,
+            admin.id,
+            f"{inst.name} was not approved",
+            note,
+            link="/login",
+        )
+    db.commit()
+    db.refresh(inst)
+    return _org_out(db, inst)
+
+
+@router.delete("/organizations/{org_id}")
+def delete_organization(
+    org_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    _require_super_admin(user)
+    inst = _customer_org(db, org_id)
+    if inst.status == "deleted":
+        raise HTTPException(400, "This organization is already removed.")
+    inst.status = "deleted"
+    inst.deleted_at = datetime.now(timezone.utc)
+    inst.reviewed_at = inst.reviewed_at or datetime.now(timezone.utc)
+    for member in db.query(User).filter(User.institution_id == inst.id).all():
+        member.is_active = False
+        notify(
+            db,
+            member.id,
+            f"{inst.name} was removed from the platform",
+            "Sign-in is closed. Letters that already exist stay with the organization and are not shown to the platform admin.",
+            link="/login",
+        )
+    db.commit()
+    return {"ok": True}

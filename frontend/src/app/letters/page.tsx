@@ -8,6 +8,7 @@ import MainLayout from "@/components/layout/MainLayout";
 import { Pager, usePaged } from "@/components/ui/Pager";
 import { StatGrid } from "@/components/ui/StatGrid";
 import { letterApi, orgApi, api } from "@/lib/api";
+import { LetterSubject } from "@/components/letters/ConfidentialMark";
 import { Letter } from "@/types/letter";
 
 type Dept = { id: number; name: string };
@@ -217,7 +218,7 @@ export default function LettersPage() {
                       {letter.reference_number}
                     </Link>
                   </td>
-                  <td className="max-w-xs truncate px-4 py-3">{letter.subject || "—"}</td>
+                  <td className="max-w-xs px-4 py-3"><LetterSubject letter={letter} /></td>
                   <td className="px-4 py-3">
                     {letter.confirmed_department || letter.suggested_department || "—"}
                   </td>
