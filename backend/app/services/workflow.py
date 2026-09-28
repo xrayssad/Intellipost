@@ -9,6 +9,7 @@ from app.models.department import Department
 from app.models.institution import Institution
 from app.models.letter import Letter, LetterStatus
 from app.models.user import User, UserRole
+from app.services.confidential import can_read_body
 from app.services.notification_service import notify
 
 
@@ -328,6 +329,16 @@ def build_track(db: Session, letter: Letter, user: User) -> dict:
         for step in steps:
             if step["key"] in ("classified", "routed", "awaiting-path") and step["state"] == "current":
                 step["state"] = "done"
+
+    readable = can_read_body(db, user, letter)
+    if not readable:
+        lodged = steps[0]
+        lodged["detail"] = _org(db, letter.source_institution_id) or "Sender"
+        for step in steps:
+            if step["key"].startswith("approval-"):
+                row = next((item for item in rows if step["key"] == f"approval-{item.id}"), None)
+                if row:
+                    step["detail"] = _name(db, row.assignee_id)
 
     role = user.role.value if hasattr(user.role, "value") else str(user.role)
     same_office = role == "super_admin" or user.institution_id == letter.institution_id

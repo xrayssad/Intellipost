@@ -10,17 +10,22 @@ from sqlalchemy import or_
 from app.models.logs import AuditLog, RoutingLog
 from app.models.user import User
 from app.models.letter import Letter
+from app.services.confidential import can_read_body, redact_metadata
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
 
 
+def _deny_platform(user: User):
+    if user.role.value == "super_admin":
+        raise HTTPException(403, "The platform admin does not open an office audit log.")
+
+
 def _audit_query(db: Session, user: User):
-    """Platform admin sees every office. An organization sees only its own letters."""
-    if user.role.value not in ("auditor", "super_admin", "org_admin", "org_head", "registrar"):
+    """An organization sees only its own letters. The platform admin sees none of them."""
+    _deny_platform(user)
+    if user.role.value not in ("auditor", "org_admin", "org_head", "registrar"):
         raise HTTPException(403, "You cannot open the audit log")
     query = db.query(AuditLog)
-    if user.role.value == "super_admin":
-        return query
     letter_ids = [
         row[0]
         for row in db.query(Letter.id)
@@ -101,6 +106,18 @@ def describe_event(action: str, metadata: Optional[dict], dept_names: Optional[d
     return action.replace("_", " ")
 
 
+def _letters_by_id(db: Session, rows) -> dict:
+    ids = {row.entity_id for row in rows if row.entity_type == "letter" and row.entity_id}
+    if not ids:
+        return {}
+    return {letter.id: letter for letter in db.query(Letter).filter(Letter.id.in_(ids)).all()}
+
+
+def _safe_metadata(db: Session, user: User, letters: dict, row):
+    letter = letters.get(row.entity_id) if row.entity_type == "letter" else None
+    return redact_metadata(db, user, letter, row.metadata_json)
+
+
 @router.get("/")
 def list_audit(
     entity_type: Optional[str] = None,
@@ -115,6 +132,7 @@ def list_audit(
     if action:
         q = q.filter(AuditLog.action == action)
     rows = q.order_by(AuditLog.created_at.desc()).limit(limit).all()
+    letters = _letters_by_id(db, rows)
     actor_ids = {r.actor_id for r in rows if r.actor_id}
     actors = {}
     if actor_ids:
@@ -128,7 +146,7 @@ def list_audit(
             "action": r.action,
             "actor_id": r.actor_id,
             "actor_name": actors.get(r.actor_id),
-            "metadata": r.metadata_json,
+            "metadata": _safe_metadata(db, user, letters, r),
             "created_at": r.created_at,
         }
         for r in rows
@@ -141,6 +159,17 @@ def letter_timeline(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    _deny_platform(user)
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, "Letter not found")
+    if (
+        letter.institution_id != user.institution_id
+        and letter.source_institution_id != user.institution_id
+        and letter.uploaded_by != user.id
+    ):
+        raise HTTPException(404, "Letter not found")
+    hidden = not can_read_body(db, user, letter)
     routing = (
         db.query(RoutingLog)
         .filter(RoutingLog.letter_id == letter_id)
@@ -167,7 +196,7 @@ def letter_timeline(
                 "action": r.action,
                 "from_department_id": r.from_department_id,
                 "to_department_id": r.to_department_id,
-                "reason": r.reason,
+                "reason": None if hidden else r.reason,
                 "actor_id": r.actor_id,
                 "actor_name": actors.get(r.actor_id),
                 "created_at": r.created_at,
@@ -178,7 +207,7 @@ def letter_timeline(
             {
                 "id": a.id,
                 "action": a.action,
-                "metadata": a.metadata_json,
+                "metadata": redact_metadata(db, user, letter, a.metadata_json),
                 "actor_id": a.actor_id,
                 "actor_name": actors.get(a.actor_id),
                 "created_at": a.created_at,
@@ -205,6 +234,7 @@ def export_audit_csv(
     if action:
         q = q.filter(AuditLog.action == action)
     rows = q.order_by(AuditLog.created_at.desc()).limit(limit).all()
+    letters = _letters_by_id(db, rows)
 
     # Pata actors kwa majina
     actor_ids = {r.actor_id for r in rows if r.actor_id}
@@ -230,7 +260,7 @@ def export_audit_csv(
             r.entity_id or "",
             r.action,
             actors.get(r.actor_id, ""),
-            describe_event(r.action, r.metadata_json, dept_names),
+            describe_event(r.action, _safe_metadata(db, user, letters, r), dept_names),
         ])
 
     buf.seek(0)

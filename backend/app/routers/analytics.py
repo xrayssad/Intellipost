@@ -13,6 +13,7 @@ from app.models.user import User
 from app.models.logs import AuditLog, RoutingLog
 from app.models.approval import LetterApproval
 from app.models.institution import Institution
+from app.services.confidential import can_read_body
 
 router = APIRouter(tags=["Analytics"])
 
@@ -140,6 +141,34 @@ _ACTIONS = {
 }
 
 
+class _Reading:
+    """Hide the words of a confidential letter from someone who cannot open it."""
+
+    _hidden_fields = {
+        "subject",
+        "summary",
+        "extracted_text",
+        "sender_name",
+        "routing_reason_en",
+        "routing_reason_sw",
+        "rejection_reason",
+        "original_filename",
+    }
+
+    def __init__(self, letter: Letter, hidden: bool):
+        self._letter = letter
+        self._hidden = hidden
+
+    def __getattr__(self, name):
+        if self._hidden and name in self._hidden_fields:
+            return None
+        return getattr(self._letter, name)
+
+
+def _for_reading(db: Session, user: User, letters: list) -> list:
+    return [_Reading(letter, not can_read_body(db, user, letter)) for letter in letters]
+
+
 def _letter_kind(letter: Letter) -> str:
     blob = " ".join(
         part
@@ -168,7 +197,7 @@ def insights(db: Session = Depends(get_db), user: User = Depends(get_current_use
     inst = user.institution_id
     departments = db.query(Department).filter(Department.institution_id == inst).all()
     names = {d.id: d.name for d in departments}
-    letters = db.query(Letter).filter(Letter.institution_id == inst).all()
+    letters = _for_reading(db, user, db.query(Letter).filter(Letter.institution_id == inst).all())
     open_status = {"pending_review", "routed", "in_review"}
 
     grouped = {name: [] for name in names.values()}

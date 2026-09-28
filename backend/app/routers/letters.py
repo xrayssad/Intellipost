@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Form
 from pydantic import BaseModel
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from typing import Optional, List
 import os, uuid
 from datetime import datetime
@@ -24,7 +24,7 @@ from app.services.workflow import (
     start_approval,
 )
 from app.services.ocr import extract_text
-from app.services.confidential import can_read_body
+from app.services.confidential import can_read_body, readable_clause
 from app.services.ai_router import analyze_letter
 from app.services.notification_service import notify, notify_department_officers
 from datetime import datetime, timedelta, timezone
@@ -80,7 +80,7 @@ def _flag(value) -> bool:
 
 def _require_reader(db, user, letter):
     if getattr(letter, 'is_confidential', False) and not can_read_body(db, user, letter):
-        raise HTTPException(403, 'This letter is confidential. The head of the receiving organization handles it.')
+        raise HTTPException(403, 'This letter is confidential. The registry and the head of the receiving organization handle it.')
 
 def _out(db: Session, letter: Letter, user: User) -> dict:
     hidden = not can_read_body(db, user, letter)
@@ -126,10 +126,6 @@ async def send_to_organization(file: UploadFile=File(...), scope: str=Form('exte
     if user.role.value not in ('org_admin', 'org_head', 'super_admin', 'registrar'):
         raise HTTPException(403, 'You cannot lodge a letter from this account')
     source = db.query(Institution).filter(Institution.id == user.institution_id).first()
-    ref, path = _store_upload(file)
-    with open(path, 'wb') as handle:
-        handle.write(await file.read())
-    text = extract_text(path)
     secret = _flag(confidential)
     if scope == 'internal':
         if user.role.value == 'super_admin':
@@ -137,6 +133,10 @@ async def send_to_organization(file: UploadFile=File(...), scope: str=Form('exte
         department = db.query(Department).filter(Department.id == department_id, Department.institution_id == user.institution_id).first()
         if not department:
             raise HTTPException(400, 'Choose a department in your organization')
+        ref, path = _store_upload(file)
+        with open(path, 'wb') as handle:
+            handle.write(await file.read())
+        text = extract_text(path)
         letter = Letter(institution_id=user.institution_id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, sender_name=source.name if source else user.full_name, confirmed_department_id=department.id, status=LetterStatus.routed, urgency=Urgency.normal, requires_human_check=True, routed_at=datetime.utcnow(), sla_deadline=_compute_sla(Urgency.normal), is_confidential=secret)
         db.add(letter)
         db.flush()
@@ -155,14 +155,19 @@ async def send_to_organization(file: UploadFile=File(...), scope: str=Form('exte
     target = db.query(Institution).filter(Institution.id == target_institution_id).first()
     if not target:
         raise HTTPException(404, 'Organization not found')
+    if target.is_platform or target.status != 'approved':
+        raise HTTPException(400, 'That organization is not approved')
+    ref, path = _store_upload(file)
+    with open(path, 'wb') as handle:
+        handle.write(await file.read())
+    text = extract_text(path)
     letter = Letter(institution_id=target.id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, sender_name=source.name if source else user.full_name, status=LetterStatus.pending_review, requires_human_check=True, is_confidential=secret)
     db.add(letter)
     db.commit()
     db.refresh(letter)
     audit(db, user, 'upload_ocr', letter.id, {'confidential': True, 'to_organization': target.name} if secret else {'filename': file.filename, 'to_organization': target.name})
-    receiver_roles = [UserRole.org_admin, UserRole.org_head] if secret else [UserRole.registrar, UserRole.org_admin, UserRole.org_head]
-    receivers = db.query(User).filter(User.institution_id == target.id, User.role.in_(receiver_roles)).all()
-    notice = f'{letter.reference_number} is confidential. Only the head of the organization can read it.' if secret else f'{letter.reference_number} is waiting for review.'
+    receivers = db.query(User).filter(User.institution_id == target.id, User.is_active.is_(True), User.role.in_([UserRole.registrar, UserRole.org_admin, UserRole.org_head])).all()
+    notice = f'{letter.reference_number} is confidential. The registry and the head of the receiving organization can read it.' if secret else f'{letter.reference_number} is waiting for review.'
     for receiver in receivers:
         notify(db, receiver.id, f'Letter received from {source.name if source else "another organization"}', notice, letter_id=letter.id, link=f'/letters/{letter.id}')
     db.commit()
@@ -212,6 +217,7 @@ def route_letter(letter_id: int, department_id: int=Form(...), reason: Optional[
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     dept = db.query(Department).filter(Department.id == department_id).first()
     if not dept:
         raise HTTPException(400, 'Department not found')
@@ -230,7 +236,8 @@ def route_letter(letter_id: int, department_id: int=Form(...), reason: Optional[
     db.add(RoutingLog(letter_id=letter.id, to_department_id=department_id, action=action, actor_id=user.id, reason=reason))
     audit(db, user, 'route', letter.id, {'department_id': department_id, 'action': action})
     if officer:
-        notify(db, officer.id, f'New letter routed to {dept.name}', f'{letter.subject or letter.reference_number} requires your attention.', letter_id=letter.id, link=f'/letters/{letter.id}')
+        notice = letter.reference_number if letter.is_confidential else letter.subject or letter.reference_number
+        notify(db, officer.id, f'New letter routed to {dept.name}', f'{notice} requires your attention.', letter_id=letter.id, link=f'/letters/{letter.id}')
     start_approval(db, letter)
     if letter.uploaded_by and letter.uploaded_by != user.id:
         notify(db, letter.uploaded_by, f'Letter {letter.reference_number} was routed', f'It is now with {dept.name}.', letter_id=letter.id, link=f'/letters/{letter.id}')
@@ -244,6 +251,7 @@ def update_status(letter_id: int, status: str=Form(...), db: Session=Depends(get
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     try:
         letter.status = LetterStatus(status)
     except Exception:
@@ -280,7 +288,8 @@ def list_letters(status: Optional[str]=None, department_id: Optional[int]=None, 
         query = query.filter(Letter.urgency == urgency)
     if q:
         like = f'%{q}%'
-        query = query.filter(Letter.subject.ilike(like) | Letter.extracted_text.ilike(like) | Letter.reference_number.ilike(like) | Letter.sender_name.ilike(like))
+        text_hit = Letter.subject.ilike(like) | Letter.extracted_text.ilike(like) | Letter.sender_name.ilike(like)
+        query = query.filter(Letter.reference_number.ilike(like) | and_(readable_clause(user), text_hit))
     rows = query.order_by(Letter.created_at.desc()).offset(skip).limit(limit).all()
     return [_out(db, r, user) for r in rows]
 
@@ -326,6 +335,7 @@ def assign_approvals(letter_id: int, body: ApprovalPathIn, db: Session=Depends(g
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     try:
         replace_approvals(db, letter, [step.model_dump() for step in body.steps])
     except WorkflowError as exc:
@@ -342,6 +352,7 @@ def decide_approval(letter_id: int, step_id: int, body: DecisionIn, db: Session=
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     step = db.query(LetterApproval).filter(LetterApproval.id == step_id, LetterApproval.letter_id == letter.id).first()
     if not step:
         raise HTTPException(404, 'Approval step not found')
@@ -364,6 +375,7 @@ def reroute_letter(letter_id: int, department_id: int=Form(...), reason: str=For
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     if letter.status.value not in ('routed', 'in_review', 'actioned', 'pending_review'):
         raise HTTPException(400, f'Cannot re-route letter in status {letter.status.value}')
     dept = db.query(Department).filter(Department.id == department_id).first()
@@ -401,6 +413,7 @@ async def add_response(letter_id: int, response_text: str=Form(''), file: Option
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     attachment_path = None
     attachment_name = None
     if file and file.filename:
@@ -413,20 +426,35 @@ async def add_response(letter_id: int, response_text: str=Form(''), file: Option
         attachment_name = file.filename
     resp = LetterResponse(letter_id=letter_id, responded_by=user.id, response_text=response_text or None, attachment_path=attachment_path, attachment_name=attachment_name)
     db.add(resp)
-    audit(db, user, 'response_added', letter_id, {'text': (response_text or '')[:100], 'file': attachment_name})
+    if letter.is_confidential:
+        audit(db, user, 'response_added', letter_id, {'confidential': True, 'has_file': bool(attachment_name)})
+        reply_notice = 'A response was added.'
+    else:
+        audit(db, user, 'response_added', letter_id, {'text': (response_text or '')[:100], 'file': attachment_name})
+        reply_notice = response_text[:120] if response_text else 'Attachment added.'
     if letter.uploaded_by and letter.uploaded_by != user.id:
-        notify(db, letter.uploaded_by, f'Response added to {letter.reference_number}', response_text[:120] if response_text else 'Attachment added.', letter_id=letter.id, link=f'/letters/{letter.id}')
+        notify(db, letter.uploaded_by, f'Response added to {letter.reference_number}', reply_notice, letter_id=letter.id, link=f'/letters/{letter.id}')
     db.commit()
     db.refresh(resp)
     return {'id': resp.id, 'letter_id': resp.letter_id, 'response_text': resp.response_text, 'attachment_name': resp.attachment_name, 'attachment_path': resp.attachment_path, 'created_at': resp.created_at}
 
+def _open_letter(db, user, letter_id: int) -> Letter:
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _visible(user, letter)
+    _require_reader(db, user, letter)
+    return letter
+
 @router.get('/{letter_id}/responses')
 def list_responses(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    _open_letter(db, user, letter_id)
     rows = db.query(LetterResponse).filter(LetterResponse.letter_id == letter_id).order_by(LetterResponse.created_at.asc()).all()
-    return [{'id': r.id, 'response_text': r.response_text, 'attachment_name': r.attachment_name, 'attachment_path': r.attachment_path, 'responded_by': r.responded_by, 'created_at': r.created_at} for r in rows]
+    return [{'id': r.id, 'response_text': r.response_text, 'attachment_name': r.attachment_name, 'responded_by': r.responded_by, 'created_at': r.created_at} for r in rows]
 
 @router.get('/{letter_id}/responses/{response_id}/file')
 def download_response_file(letter_id: int, response_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    _open_letter(db, user, letter_id)
     row = db.query(LetterResponse).filter(LetterResponse.id == response_id, LetterResponse.letter_id == letter_id).first()
     if not row or not row.attachment_path:
         raise HTTPException(404, 'File not found')
@@ -443,13 +471,14 @@ def approve_letter(letter_id: int, comment: str=Form(''), db: Session=Depends(ge
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     if user.role.value not in ('officer', 'department_head', 'org_head', 'org_admin', 'super_admin', 'registrar'):
         raise HTTPException(403, 'Not allowed')
     letter.status = LetterStatus.actioned
     letter.last_decision_by = user.id
     letter.updated_at = datetime.utcnow()
     db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.confirmed_department_id, action='approved', actor_id=user.id, reason=comment or 'Approved'))
-    audit(db, user, 'approve', letter.id, {'comment': comment})
+    audit(db, user, 'approve', letter.id, {'confidential': True} if letter.is_confidential else {'comment': comment})
     db.commit()
     db.refresh(letter)
     return _out(db, letter, user)
@@ -461,6 +490,7 @@ def reject_letter(letter_id: int, reason: str=Form(...), db: Session=Depends(get
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
+    _require_reader(db, user, letter)
     if not reason.strip():
         raise HTTPException(400, 'Reason required')
     letter.rejection_reason = reason.strip()
@@ -468,7 +498,7 @@ def reject_letter(letter_id: int, reason: str=Form(...), db: Session=Depends(get
     letter.status = LetterStatus.pending_review
     letter.updated_at = datetime.utcnow()
     db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.confirmed_department_id, action='rejected', actor_id=user.id, reason=reason.strip()))
-    audit(db, user, 'reject', letter.id, {'reason': reason.strip()})
+    audit(db, user, 'reject', letter.id, {'confidential': True} if letter.is_confidential else {'reason': reason.strip()})
     db.commit()
     db.refresh(letter)
     return _out(db, letter, user)

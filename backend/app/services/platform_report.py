@@ -48,13 +48,13 @@ def build_platform_report(db: Session) -> dict:
         else:
             counts[status] += 1
 
-    accepted = counts["approved"] + counts["deleted"]
+    accepted = counts["approved"]
     decided = accepted + counts["rejected"]
     approval_rate = round(accepted / decided * 100) if decided else None
 
     decision_hours = []
     for row in rows:
-        if row.status not in ("approved", "rejected", "deleted"):
+        if row.status not in ("approved", "rejected"):
             continue
         started = _as_utc(row.created_at)
         decided_at = _as_utc(row.reviewed_at)
@@ -121,7 +121,7 @@ def build_platform_report(db: Session) -> dict:
             key = _month_key(row.created_at)
             if key in monthly_map:
                 monthly_map[key]["registered"] += 1
-        if row.reviewed_at and row.status in ("approved", "deleted"):
+        if row.reviewed_at and row.status == "approved":
             key = _month_key(row.reviewed_at)
             if key in monthly_map:
                 monthly_map[key]["approved"] += 1

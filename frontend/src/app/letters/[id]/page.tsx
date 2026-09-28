@@ -171,7 +171,7 @@ export default function LetterDetailPage() {
             {letter.is_confidential ? (
               <p className="mb-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm text-[#1C1917]">
                 {letter.body_hidden
-                  ? "You can see the cover only. The text, sender, and file stay hidden. The head of the receiving organization, the department it is routed to, and anyone on the approval path can open the letter."
+                  ? "You can see the cover only. The text, sender, and file stay hidden. The registry, the head of the receiving organization, the department it is routed to, and anyone on the approval path can open the letter."
                   : "You can read this confidential letter. Other people in the office see only the cover: reference, status, and where it sits."}
               </p>
             ) : null}
