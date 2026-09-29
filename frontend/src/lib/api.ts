@@ -74,6 +74,11 @@ export const letterApi = {
 
   get: (id: number) => api.get(`/letters/${id}`),
 
+  receipt: (id: number) =>
+    api.get(`/letters/${id}/receipt`, { responseType: "blob" }),
+
+  deadlineReminders: () => api.post("/letters/deadline-reminders"),
+
   track: (id: number) =>
     api.get<{
       current_label: string;

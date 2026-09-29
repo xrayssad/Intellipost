@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Form
 from pydantic import BaseModel
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_
 from typing import Optional, List
@@ -27,6 +27,8 @@ from app.services.ocr import extract_text
 from app.services.confidential import can_read_body, readable_clause
 from app.services.ai_router import analyze_letter
 from app.services.notification_service import notify, notify_department_officers
+from app.services.receipt import build_receipt
+from app.services.deadlines import remind_overdue
 from datetime import datetime, timedelta, timezone
 import re as _re
 
@@ -89,6 +91,16 @@ def _out(db: Session, letter: Letter, user: User) -> dict:
 
 def audit(db, user, action, letter_id, meta=None):
     db.add(AuditLog(entity_type='letter', entity_id=letter_id, action=action, actor_id=user.id if user else None, metadata_json=meta))
+
+def _record_confidential_open(db, user, letter):
+    if not getattr(letter, 'is_confidential', False) or not can_read_body(db, user, letter):
+        return
+    since = datetime.now(timezone.utc) - timedelta(minutes=15)
+    recent = db.query(AuditLog.id).filter(AuditLog.entity_type == 'letter', AuditLog.entity_id == letter.id, AuditLog.action == 'opened', AuditLog.actor_id == user.id, AuditLog.created_at >= since).first()
+    if recent:
+        return
+    audit(db, user, 'opened', letter.id, {'confidential': True})
+    db.commit()
 
 @router.post('/upload')
 async def upload_letter(file: UploadFile=File(...), confidential: str=Form('false'), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
@@ -293,6 +305,21 @@ def list_letters(status: Optional[str]=None, department_id: Optional[int]=None, 
     rows = query.order_by(Letter.created_at.desc()).offset(skip).limit(limit).all()
     return [_out(db, r, user) for r in rows]
 
+@router.post('/deadline-reminders')
+def deadline_reminders(db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    return {'created': remind_overdue(db, user)}
+
+@router.get('/{letter_id}/receipt')
+def letter_receipt(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _visible(user, letter)
+    office = _inst_name(db, letter.institution_id) or 'Receiving office'
+    pdf = build_receipt(letter.reference_number, office, letter.created_at, letter.sla_deadline)
+    filename = f'{letter.reference_number}-receipt.pdf'
+    return Response(content=pdf, media_type='application/pdf', headers={'Content-Disposition': f'attachment; filename="{filename}"'})
+
 @router.get('/{letter_id}')
 def get_letter(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
@@ -300,6 +327,7 @@ def get_letter(letter_id: int, db: Session=Depends(get_db), user: User=Depends(g
         raise HTTPException(404, 'Letter not found')
     if user.role.value != 'super_admin' and letter.institution_id != user.institution_id and letter.source_institution_id != user.institution_id:
         raise HTTPException(404, 'Letter not found')
+    _record_confidential_open(db, user, letter)
     return _out(db, letter, user)
 
 class ApprovalStepIn(BaseModel):

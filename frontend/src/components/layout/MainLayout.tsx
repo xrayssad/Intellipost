@@ -6,6 +6,7 @@ import { Menu, X } from "lucide-react";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
 import { AppIcon } from "@/components/ui/AppIcon";
+import { letterApi } from "@/lib/api";
 import { useSidebar } from "./use-sidebar";
 
 export default function MainLayout({
@@ -21,7 +22,19 @@ export default function MainLayout({
   const { collapsed, mobileOpen, setMobileOpen, isMobile, toggle } = useSidebar();
 
   useEffect(() => {
-    if (!localStorage.getItem("intellipost.token")) router.replace("/login");
+    if (!localStorage.getItem("intellipost.token")) {
+      router.replace("/login");
+      return;
+    }
+    let role = "";
+    try {
+      role = JSON.parse(localStorage.getItem("intellipost.user") || "null")?.role || "";
+    } catch {
+      role = "";
+    }
+    if (role && role !== "super_admin") {
+      letterApi.deadlineReminders().catch(() => {});
+    }
   }, [router]);
 
   const rail = collapsed ? 64 : 260;

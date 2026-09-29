@@ -34,6 +34,7 @@ export default function LetterDetailPage() {
   const [notes, setNotes] = useState("");
   const [checkedBy, setCheckedBy] = useState("");
   const [error, setError] = useState("");
+  const [receiptError, setReceiptError] = useState("");
   const [viewer, setViewer] = useState<{ role?: string; institution_id?: number } | null>(null);
 
   useEffect(() => {
@@ -138,12 +139,36 @@ export default function LetterDetailPage() {
 
   return (
     <MainLayout title="Letter Details" subtitle={letter.reference_number}>
-      <Link
-        href="/letters"
-        className="mb-6 inline-flex items-center gap-2 text-sm text-gray-600"
-      >
-        <AppIcon icon={ArrowLeft} size={16} /> Back to Letters
-      </Link>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <Link
+          href="/letters"
+          className="inline-flex items-center gap-2 text-sm text-gray-600"
+        >
+          <AppIcon icon={ArrowLeft} size={16} /> Back to Letters
+        </Link>
+        <button
+          type="button"
+          onClick={async () => {
+            setReceiptError("");
+            try {
+              const res = await letterApi.receipt(letter.id);
+              const url = URL.createObjectURL(res.data);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = `${letter.reference_number}-receipt.pdf`;
+              link.click();
+              URL.revokeObjectURL(url);
+            } catch {
+              setReceiptError("Could not download the counter receipt.");
+            }
+          }}
+          className="inline-flex h-10 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-800"
+        >
+          <AppIcon icon={FileText} size={16} />
+          Counter receipt
+        </button>
+      </div>
+      {receiptError ? <p className="mb-4 text-sm text-red-700">{receiptError}</p> : null}
 
       {error ? (
         <p className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">

@@ -62,6 +62,8 @@ def describe_event(action: str, metadata: Optional[dict], dept_names: Optional[d
             return str(raw)
         return names.get(number, f"department #{number}")
 
+    if action == "opened":
+        return "Opened the confidential letter"
     if action == "upload_ocr":
         return f"Uploaded {text('filename') or 'a letter'}"
     if action == "classify":
