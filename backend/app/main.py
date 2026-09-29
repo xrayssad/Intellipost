@@ -14,10 +14,34 @@ from app.models import (  # noqa
 )
 from app.routers import letters, auth, org, analytics, admin, notifications, audit, office
 
+# Collection routes are registered with a trailing slash. Rewriting here
+# avoids a 307 to the internal host, which drops the Authorization header.
+_COLLECTION_PATHS = {
+    "/api/v1/letters",
+    "/api/v1/audit",
+    "/api/v1/notifications",
+}
+
+
+class KeepCollectionSlash:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") in _COLLECTION_PATHS:
+            scope = dict(scope)
+            scope["path"] = scope["path"] + "/"
+            raw = scope.get("raw_path")
+            if isinstance(raw, (bytes, bytearray)):
+                scope["raw_path"] = bytes(raw) + b"/"
+        await self.app(scope, receive, send)
+
+
 Base.metadata.create_all(bind=engine)
 ensure_letter_columns()
 
-app = FastAPI(title="IntelliPost API", version="1.0.0")
+app = FastAPI(title="IntelliPost API", version="1.0.0", redirect_slashes=False)
+app.add_middleware(KeepCollectionSlash)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

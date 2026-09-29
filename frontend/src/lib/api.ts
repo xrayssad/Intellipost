@@ -9,6 +9,7 @@ api.interceptors.request.use((config) => {
   if (typeof window !== "undefined") {
     const t = localStorage.getItem("intellipost.token");
     if (t && config.headers) config.headers.Authorization = `Bearer ${t}`;
+    if (config.headers) config.headers["ngrok-skip-browser-warning"] = "true";
   }
   return config;
 });
@@ -223,8 +224,8 @@ export const notificationApi = {
     return api.get("/notifications/", { params: safe });
   },
   unreadCount: () => api.get("/notifications/unread-count"),
-  markRead: (id: number) => api.put(`/notifications/${id}/read`),
-  markAllRead: () => api.put("/notifications/read-all"),
+  markRead: (id: number) => api.patch(`/notifications/${id}/read`),
+  markAllRead: () => api.patch("/notifications/read-all"),
 };
 
 /* ------------------------------------------------------------------ */
@@ -332,8 +333,8 @@ export const officeApi = {
 export const notifApi = {
   list: () => api.get("/notifications/"),
   unreadCount: () => api.get("/notifications/unread-count"),
-  markRead: (id: number) => api.put(`/notifications/${id}/read`),
-  readAll: () => api.put("/notifications/read-all"),
+  markRead: (id: number) => api.patch(`/notifications/${id}/read`),
+  readAll: () => api.patch("/notifications/read-all"),
 };
 
 // FR-4.5
