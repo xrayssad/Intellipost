@@ -23,39 +23,48 @@ import { AppIcon } from "@/components/ui/AppIcon";
 
 type Item = { href: string; label: string; icon: LucideIcon };
 
-const organizationWork: Item[] = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/upload", label: "Upload letter", icon: FileUp },
-  { href: "/letters", label: "All letters", icon: Files },
-  { href: "/review", label: "Human review", icon: ClipboardCheck },
-  { href: "/inbox", label: "Inbox", icon: Inbox },
-  { href: "/departments", label: "Departments", icon: Building2 },
-  { href: "/analytics", label: "Analytics", icon: BarChart3 },
-  { href: "/report", label: "Office report", icon: FileText },
-  { href: "/audit", label: "Audit log", icon: ScrollText },
-  { href: "/send", label: "Send letter", icon: Send },
-  { href: "/sent", label: "Sent", icon: FileUp },
-];
-
 function roleItems(role?: string): Item[] {
   if (role === "officer" || role === "department_head") {
     return [
       { href: "/inbox", label: "Inbox", icon: Inbox },
-      { href: "/letters", label: "Letters", icon: Files },
       { href: "/org/queue", label: "My approvals", icon: ListChecks },
-      { href: "/report", label: "Office report", icon: FileText },
+    ];
+  }
+  if (role === "registrar") {
+    return [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/upload", label: "Upload letter", icon: FileUp },
+      { href: "/review", label: "Human review", icon: ClipboardCheck },
+      { href: "/letters", label: "All letters", icon: Files },
+      { href: "/send", label: "Send letter", icon: Send },
+      { href: "/sent", label: "Sent", icon: FileUp },
     ];
   }
   if (role === "org_head") {
     return [
-      ...organizationWork,
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/letters", label: "Letters", icon: Files },
       { href: "/org/queue", label: "My approvals", icon: ListChecks },
       { href: "/org/workflow", label: "Approval path", icon: ClipboardCheck },
+      { href: "/send", label: "Send letter", icon: Send },
+      { href: "/sent", label: "Sent", icon: FileUp },
+      { href: "/analytics", label: "Analytics", icon: BarChart3 },
+      { href: "/report", label: "Office report", icon: FileText },
+      { href: "/audit", label: "Audit log", icon: ScrollText },
+    ];
+  }
+  if (role === "org_admin") {
+    return [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/letters", label: "Letters", icon: Files },
+      { href: "/send", label: "Send letter", icon: Send },
+      { href: "/sent", label: "Sent", icon: FileUp },
+      { href: "/org/staff", label: "Users", icon: Users },
+      { href: "/audit", label: "Audit log", icon: ScrollText },
     ];
   }
   if (role === "auditor") {
     return [
-      { href: "/", label: "Dashboard", icon: LayoutDashboard },
       { href: "/letters", label: "Letters", icon: Files },
       { href: "/analytics", label: "Analytics", icon: BarChart3 },
       { href: "/report", label: "Office report", icon: FileText },
@@ -70,13 +79,7 @@ function roleItems(role?: string): Item[] {
       { href: "/report", label: "Platform report", icon: FileText },
     ];
   }
-  if (role === "org_admin") {
-    return [
-      ...organizationWork,
-      { href: "/org/staff", label: "Users", icon: Users },
-    ];
-  }
-  return [...organizationWork, { href: "/org/staff", label: "Users", icon: Users }];
+  return [{ href: "/", label: "Dashboard", icon: LayoutDashboard }];
 }
 
 /* ------------------------------------------------------------------ */

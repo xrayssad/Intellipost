@@ -23,8 +23,8 @@ def _deny_platform(user: User):
 def _audit_query(db: Session, user: User):
     """An organization sees only its own letters. The platform admin sees none of them."""
     _deny_platform(user)
-    if user.role.value not in ("auditor", "org_admin", "org_head", "registrar"):
-        raise HTTPException(403, "You cannot open the audit log")
+    if user.role.value not in ("auditor", "org_admin", "org_head"):
+        raise HTTPException(403, "The audit log is for the auditor, the head, and the organization admin.")
     query = db.query(AuditLog)
     letter_ids = [
         row[0]

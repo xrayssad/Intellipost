@@ -74,6 +74,14 @@ export const letterApi = {
 
   get: (id: number) => api.get(`/letters/${id}`),
 
+  file: (id: number) =>
+    api.get(`/letters/${id}/file`, { responseType: "blob" }),
+
+  preview: (id: number) => api.get<{ pages: number }>(`/letters/${id}/preview`),
+
+  previewPage: (id: number, page: number) =>
+    api.get(`/letters/${id}/preview/${page}`, { responseType: "blob" }),
+
   receipt: (id: number) =>
     api.get(`/letters/${id}/receipt`, { responseType: "blob" }),
 

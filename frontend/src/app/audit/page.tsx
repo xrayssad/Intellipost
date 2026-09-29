@@ -58,7 +58,7 @@ export default function AuditPage() {
               : undefined;
           setError(
             status === 403
-              ? "Audit log is for the auditor. Sign in as auditor@gov.test."
+              ? "The audit log is for the auditor, the head, and the organization admin."
               : "Could not load audit log."
           );
         }

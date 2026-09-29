@@ -22,6 +22,17 @@ export default function SendPage() {
   const [confidential, setConfidential] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [role, setRole] = useState("");
+
+  useEffect(() => {
+    try {
+      const next = JSON.parse(localStorage.getItem("intellipost.user") || "null")?.role || "";
+      setRole(next);
+      if (next === "registrar") setScope("internal");
+    } catch {
+      setRole("");
+    }
+  }, []);
 
   useEffect(() => {
     officeApi.organizations().then((res) => setOrgs(res.data)).catch(() => setOrgs([]));
@@ -60,9 +71,16 @@ export default function SendPage() {
   }
 
   return (
-    <MainLayout title="Send official letter" subtitle="Lodge it inside your organization, or send it to another">
+    <MainLayout
+      title="Send official letter"
+      subtitle={
+        role === "registrar"
+          ? "Lodge it inside your organization."
+          : "Lodge it inside your organization, or send it to another."
+      }
+    >
       <div className="mx-auto max-w-2xl rounded-xl border border-gray-200 bg-white p-5 sm:p-6">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={`grid gap-3 ${role === "registrar" ? "" : "sm:grid-cols-2"}`}>
           <button
             type="button"
             onClick={() => setScope("internal")}
@@ -74,7 +92,7 @@ export default function SendPage() {
             <p className="mt-2 text-sm font-medium text-gray-900">Within this organization</p>
             <p className="mt-1 text-xs text-gray-500">Goes to a department, then through the approval path.</p>
           </button>
-          <button
+          {role === "registrar" ? null : <button
             type="button"
             onClick={() => setScope("external")}
             className={`rounded-xl border px-4 py-4 text-left ${
@@ -84,7 +102,7 @@ export default function SendPage() {
             <AppIcon icon={Send} size={18} />
             <p className="mt-2 text-sm font-medium text-gray-900">Another organization</p>
             <p className="mt-1 text-xs text-gray-500">They review it, route it, and run their own approvals.</p>
-          </button>
+          </button>}
         </div>
 
         {scope === "internal" ? (

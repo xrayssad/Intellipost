@@ -50,7 +50,14 @@ export default function LoginPage() {
       localStorage.setItem("intellipost.token", data.access_token);
       localStorage.setItem("intellipost.user", JSON.stringify(data.user));
       notifyUserChanged();
-      router.push(data.user.role === "officer" ? "/inbox" : "/");
+      const role = data.user.role;
+      const home =
+        role === "officer" || role === "department_head"
+          ? "/inbox"
+          : role === "auditor"
+            ? "/letters"
+            : "/";
+      router.push(home);
     } catch (err) {
       setError(getErrorMessage(err, "Invalid email or password. Confirm the API is running on port 8000."));
     } finally {

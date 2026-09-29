@@ -28,6 +28,7 @@ from app.services.confidential import can_read_body, readable_clause
 from app.services.ai_router import analyze_letter
 from app.services.notification_service import notify, notify_department_officers
 from app.services.receipt import build_receipt
+from app.services.preview import page_count, page_file
 from app.services.deadlines import remind_overdue
 from datetime import datetime, timedelta, timezone
 import re as _re
@@ -104,6 +105,8 @@ def _record_confidential_open(db, user, letter):
 
 @router.post('/upload')
 async def upload_letter(file: UploadFile=File(...), confidential: str=Form('false'), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if user.role.value != 'registrar':
+        raise HTTPException(403, 'The registry uploads letters into the office.')
     allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.tiff', '.bmp']
     ext = os.path.splitext(file.filename)[1].lower()
     if ext not in allowed:
@@ -175,25 +178,27 @@ async def send_to_organization(file: UploadFile=File(...), scope: str=Form('exte
     text = extract_text(path)
     letter = Letter(institution_id=target.id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text, sender_name=source.name if source else user.full_name, status=LetterStatus.pending_review, requires_human_check=True, is_confidential=secret)
     db.add(letter)
-    db.commit()
-    db.refresh(letter)
+    db.flush()
+    suggestion = None
+    try:
+        suggestion = _apply_classification(db, letter, user.id, keep_sender=True)
+    except Exception as exc:
+        print(f'[send] classification skipped: {type(exc).__name__}')
     audit(db, user, 'upload_ocr', letter.id, {'confidential': True, 'to_organization': target.name} if secret else {'filename': file.filename, 'to_organization': target.name})
     receivers = db.query(User).filter(User.institution_id == target.id, User.is_active.is_(True), User.role.in_([UserRole.registrar, UserRole.org_admin, UserRole.org_head])).all()
-    notice = f'{letter.reference_number} is confidential. The registry and the head of the receiving organization can read it.' if secret else f'{letter.reference_number} is waiting for review.'
+    if secret:
+        notice = f'{letter.reference_number} is confidential. The registry and the head of the receiving organization can read it.'
+    elif suggestion and suggestion.get('department_name'):
+        notice = f'{letter.reference_number} arrived. The reading suggests {suggestion["department_name"]}. The registry still confirms it.'
+    else:
+        notice = f'{letter.reference_number} arrived. The registry reads it and chooses the department.'
     for receiver in receivers:
         notify(db, receiver.id, f'Letter received from {source.name if source else "another organization"}', notice, letter_id=letter.id, link=f'/letters/{letter.id}')
     db.commit()
     return _out(db, letter, user)
 
-@router.post('/{letter_id}/classify')
-def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
-    letter = db.query(Letter).filter(Letter.id == letter_id).first()
-    if not letter:
-        raise HTTPException(404, 'Letter not found')
-    _require_receiving(user, letter)
-    _require_reader(db, user, letter)
-    if extracted_text is not None:
-        letter.extracted_text = extracted_text
+def _apply_classification(db: Session, letter: Letter, actor_id: int, keep_sender: bool=False) -> dict:
+    """Read the letter and suggest a department. A person still confirms the route."""
     dept_rows = db.query(Department).filter(Department.institution_id == letter.institution_id).all()
     inst = db.query(Institution).filter(Institution.id == letter.institution_id).first()
     ai = analyze_letter(letter.extracted_text or '', departments=[{'id': d.id, 'name': d.name, 'description': d.description} for d in dept_rows], ministry={'id': inst.id, 'name': inst.name} if inst else None)
@@ -201,10 +206,11 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
     dept = allowed.get(ai.get('suggested_department_id'))
     if dept is None and ai.get('suggested_department'):
         dept = next((d for d in dept_rows if d.name == ai['suggested_department']), None)
-    letter.sender_name = ai['sender']
-    letter.subject = ai['subject']
+    if not keep_sender or not (letter.sender_name or '').strip():
+        letter.sender_name = ai.get('sender') or letter.sender_name
+    letter.subject = ai.get('subject') or letter.subject
     try:
-        letter.urgency = Urgency(ai['urgency'])
+        letter.urgency = Urgency(ai.get('urgency') or 'normal')
     except Exception:
         letter.urgency = Urgency.normal
     letter.suggested_department_id = dept.id if dept else None
@@ -213,10 +219,26 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
     letter.routing_reason_sw = ai.get('routing_reason_sw')
     letter.routing_reason_en = ai.get('routing_reason_en')
     letter.classification_engine = ai.get('engine')
-    letter.ai_confidence_score = float(ai['confidence'])
+    letter.ai_confidence_score = float(ai.get('confidence') or 0)
     letter.requires_human_check = True
-    letter.status = LetterStatus.pending_review
-    db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.suggested_department_id, action='ai_suggested', actor_id=user.id))
+    if letter.status != LetterStatus.routed:
+        letter.status = LetterStatus.pending_review
+    db.add(RoutingLog(letter_id=letter.id, to_department_id=letter.suggested_department_id, action='ai_suggested', actor_id=actor_id))
+    ai['department_name'] = dept.name if dept else None
+    return ai
+
+@router.post('/{letter_id}/classify')
+def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if user.role.value != 'registrar':
+        raise HTTPException(403, 'The registry reviews and routes letters.')
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _require_receiving(user, letter)
+    _require_reader(db, user, letter)
+    if extracted_text is not None:
+        letter.extracted_text = extracted_text
+    ai = _apply_classification(db, letter, user.id, keep_sender=letter.source_institution_id not in (None, letter.institution_id))
     audit(db, user, 'classify', letter.id, {'confidential': True} if letter.is_confidential else ai)
     db.commit()
     db.refresh(letter)
@@ -224,6 +246,8 @@ def classify(letter_id: int, extracted_text: Optional[str]=Form(None), db: Sessi
 
 @router.post('/{letter_id}/route')
 def route_letter(letter_id: int, department_id: int=Form(...), reason: Optional[str]=Form(None), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    if user.role.value not in ('registrar', 'org_admin', 'org_head'):
+        raise HTTPException(403, 'The registry or the organization admin routes this letter.')
     _deny_auditor(user)
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
@@ -259,11 +283,14 @@ def route_letter(letter_id: int, department_id: int=Form(...), reason: Optional[
 
 @router.patch('/{letter_id}/status')
 def update_status(letter_id: int, status: str=Form(...), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    _deny_auditor(user)
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')
     _require_receiving(user, letter)
     _require_reader(db, user, letter)
+    if status == 'routed' and not letter.confirmed_department_id:
+        raise HTTPException(400, 'The registry routes a letter by confirming a department.')
     try:
         letter.status = LetterStatus(status)
     except Exception:
@@ -308,6 +335,48 @@ def list_letters(status: Optional[str]=None, department_id: Optional[int]=None, 
 @router.post('/deadline-reminders')
 def deadline_reminders(db: Session=Depends(get_db), user: User=Depends(get_current_user)):
     return {'created': remind_overdue(db, user)}
+
+def _letter_file_target(letter: Letter) -> str:
+    if not letter.file_path:
+        raise HTTPException(404, 'File not found')
+    base = os.path.realpath(settings.UPLOAD_DIR)
+    target = os.path.realpath(letter.file_path)
+    if os.path.commonpath([base, target]) != base or not os.path.isfile(target):
+        raise HTTPException(404, 'File not found')
+    return target
+
+@router.get('/{letter_id}/file')
+def letter_file(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _visible(user, letter)
+    if not can_read_body(db, user, letter):
+        raise HTTPException(403, 'This letter is confidential. The registry and the head of the receiving organization handle it.')
+    target = _letter_file_target(letter)
+    ext = os.path.splitext(target)[1].lower()
+    media = {'.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.bmp': 'image/bmp'}.get(ext, 'application/octet-stream')
+    return FileResponse(target, media_type=media, filename=f'{letter.reference_number}{ext}', content_disposition_type='inline')
+
+def _open_original(db, user, letter_id: int) -> tuple:
+    letter = db.query(Letter).filter(Letter.id == letter_id).first()
+    if not letter:
+        raise HTTPException(404, 'Letter not found')
+    _visible(user, letter)
+    if not can_read_body(db, user, letter):
+        raise HTTPException(403, 'This letter is confidential. The registry and the head of the receiving organization handle it.')
+    return letter, _letter_file_target(letter)
+
+@router.get('/{letter_id}/preview')
+def letter_preview(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    letter, source = _open_original(db, user, letter_id)
+    return {'pages': page_count(letter, source)}
+
+@router.get('/{letter_id}/preview/{page}')
+def letter_preview_page(letter_id: int, page: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    letter, source = _open_original(db, user, letter_id)
+    target = page_file(letter, source, page)
+    return FileResponse(target, media_type='image/jpeg', filename=f'{letter.reference_number}-page-{page}.jpg')
 
 @router.get('/{letter_id}/receipt')
 def letter_receipt(letter_id: int, db: Session=Depends(get_db), user: User=Depends(get_current_user)):
@@ -437,6 +506,7 @@ from app.models.letter_response import LetterResponse
 
 @router.post('/{letter_id}/response')
 async def add_response(letter_id: int, response_text: str=Form(''), file: Optional[UploadFile]=File(None), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+    _deny_auditor(user)
     letter = db.query(Letter).filter(Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(404, 'Letter not found')

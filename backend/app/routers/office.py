@@ -13,13 +13,13 @@ router = APIRouter(prefix="/office", tags=["Office"])
 
 
 def _require_org_admin(user: User):
-    if user.role.value not in ("org_admin", "registrar"):
-        raise HTTPException(403, "Organization admin only")
+    if user.role.value != "org_admin":
+        raise HTTPException(403, "The organization admin manages staff and departments.")
 
 
-def _require_office(user: User):
+def _require_sender(user: User):
     if user.role.value not in ("org_admin", "org_head", "registrar"):
-        raise HTTPException(403, "Organization office only")
+        raise HTTPException(403, "You cannot send from this account")
 
 
 def _require_org_head(user: User):
@@ -47,7 +47,7 @@ class StaffCreate(BaseModel):
 
 @router.get("/organizations")
 def other_organizations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _require_office(user)
+    _require_sender(user)
     rows = (
         db.query(Institution)
         .filter(
@@ -63,7 +63,7 @@ def other_organizations(db: Session = Depends(get_db), user: User = Depends(get_
 
 @router.get("/departments")
 def own_departments(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _require_office(user)
+    _require_sender(user)
     rows = (
         db.query(Department)
         .filter(Department.institution_id == user.institution_id)
@@ -211,7 +211,8 @@ def _member(row: User) -> dict:
 
 @router.get("/members")
 def list_members(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    _require_office(user)
+    if user.role.value not in ("org_head", "org_admin"):
+        raise HTTPException(403, "The head of the organization sets the approval path.")
     rows = (
         db.query(User)
         .filter(

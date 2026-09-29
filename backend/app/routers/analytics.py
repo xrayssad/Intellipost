@@ -21,6 +21,8 @@ router = APIRouter(tags=["Analytics"])
 def _office_only(user: User):
     if user.role.value == "super_admin":
         raise HTTPException(403, "Platform reports do not include letters inside an organization.")
+    if user.role.value not in ("org_head", "auditor"):
+        raise HTTPException(403, "The office report is for the head and the auditor.")
 
 
 @router.get("/summary")

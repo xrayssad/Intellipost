@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Clock, Eye, FileCheck, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Eye, XCircle } from "lucide-react";
 import { AppIcon } from "@/components/ui/AppIcon";
 import { letterApi } from "@/lib/api";
 import { Letter } from "@/types/letter";
@@ -20,9 +20,7 @@ const TRANSITIONS: Record<string, NextStatus[]> = {
   ocr_processing: [
     { value: "pending_review", label: "Send to Review", icon: Eye, className: "bg-[#36A372] text-white" },
   ],
-  pending_review: [
-    { value: "routed", label: "Route", icon: FileCheck, className: "bg-[#36A372] text-white" },
-  ],
+  pending_review: [],
   routed: [
     { value: "in_review", label: "Start Review", icon: Clock, className: "bg-[#36A372] text-white" },
     { value: "actioned", label: "Mark Actioned", icon: CheckCircle2, className: "border border-[#36A372] text-[#36A372]" },
@@ -51,6 +49,7 @@ export default function StatusActions({
   const [error, setError] = useState("");
 
   const nexts = TRANSITIONS[letter.status] || [];
+  if (nexts.length === 0) return null;
 
   async function updateStatus(newStatus: string, label: string) {
     if (!confirm(`Change status to "${label}"?`)) return;
@@ -64,17 +63,6 @@ export default function StatusActions({
     } finally {
       setLoading(null);
     }
-  }
-
-  if (nexts.length === 0) {
-    return (
-      <div className="rounded-xl border border-gray-200 bg-white p-6">
-        <h3 className="mb-3 font-semibold text-gray-900">Status Actions</h3>
-        <p className="text-sm text-gray-500">
-          No actions available for status: <span className="font-medium">{letter.status}</span>
-        </p>
-      </div>
-    );
   }
 
   return (

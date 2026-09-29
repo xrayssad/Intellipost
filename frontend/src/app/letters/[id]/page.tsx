@@ -8,12 +8,11 @@ import {
   Brain,
   FileText,
   Send,
-  UserRoundCheck,
-  CircleCheck,
 } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
 import { AppIcon } from "@/components/ui/AppIcon";
-import { letterApi } from "@/lib/api";
+import { letterApi, orgApi } from "@/lib/api";
+import { getErrorMessage } from "@/types/api";
 import ReroutePanel from "@/components/letters/ReroutePanel";
 import StatusActions from "@/components/letters/StatusActions";
 import ResponsePanel from "@/components/letters/ResponsePanel";
@@ -29,13 +28,11 @@ export default function LetterDetailPage() {
   const [letter, setLetter] = useState<Letter | null>(null);
   const [loading, setLoading] = useState(true);
   const [reviewing, setReviewing] = useState(false);
-  const [finalDept, setFinalDept] = useState("");
-  const [finalRecipient, setFinalRecipient] = useState("");
-  const [notes, setNotes] = useState("");
-  const [checkedBy, setCheckedBy] = useState("");
   const [error, setError] = useState("");
   const [receiptError, setReceiptError] = useState("");
   const [viewer, setViewer] = useState<{ role?: string; institution_id?: number } | null>(null);
+  const [depts, setDepts] = useState<{ id: number; name: string }[]>([]);
+  const [routeDept, setRouteDept] = useState<number | "">("");
 
   useEffect(() => {
     try {
@@ -44,6 +41,14 @@ export default function LetterDetailPage() {
       setViewer(null);
     }
   }, []);
+
+  useEffect(() => {
+    if (!viewer?.role || !["registrar", "org_admin", "org_head"].includes(viewer.role)) return;
+    orgApi
+      .departments()
+      .then((res) => setDepts(res.data || []))
+      .catch(() => setDepts([]));
+  }, [viewer?.role]);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,8 +65,7 @@ export default function LetterDetailPage() {
         const res = await letterApi.get(id);
         if (cancelled) return;
         setLetter(res.data);
-        setFinalDept(res.data.suggested_department || "");
-        setFinalRecipient(res.data.assigned_officer_id ? "" : "");
+        setRouteDept(res.data.suggested_department_id || "");
       } catch {
         if (!cancelled) setError("Could not load letter.");
       } finally {
@@ -75,34 +79,15 @@ export default function LetterDetailPage() {
     };
   }, [id]);
 
-  const handleHumanReview = async () => {
+  const handleRoute = async (departmentId: number) => {
     if (!letter) return;
     setReviewing(true);
     setError("");
     try {
-      const res = await letterApi.review(id, {
-        final_department: finalDept,
-        final_recipient: finalRecipient,
-        human_notes: notes,
-        human_checked_by: checkedBy || "Registrar",
-      });
+      const res = await letterApi.route(id, departmentId);
       setLetter(res.data);
-    } catch {
-      setError("Could not submit review. Try again.");
-    } finally {
-      setReviewing(false);
-    }
-  };
-
-  const handleAutoRoute = async () => {
-    if (!letter) return;
-    setReviewing(true);
-    setError("");
-    try {
-      const res = await letterApi.autoRoute(id);
-      setLetter(res.data);
-    } catch {
-      setError("Could not auto-route. Confirm the letter has a suggested department.");
+    } catch (e) {
+      setError(getErrorMessage(e, "Could not route this letter. Choose a department in this organization."));
     } finally {
       setReviewing(false);
     }
@@ -133,9 +118,14 @@ export default function LetterDetailPage() {
         ? `${(parseFloat(letter.confidence_score) * 100).toFixed(0)}%`
         : "—";
 
-  const canManage =
-    viewer?.role === "super_admin" ||
-    viewer?.institution_id === letter.institution_id;
+  const role = viewer?.role;
+  const receiving = viewer?.institution_id === letter.institution_id;
+  const showRouting = receiving && ["registrar", "org_admin", "org_head"].includes(role || "");
+  const showStatus = receiving && ["registrar", "org_head", "officer", "department_head"].includes(role || "");
+  const showStatusPanel = showStatus && letter.status !== "pending_review";
+  const showReroute = receiving && ["registrar", "org_head", "org_admin"].includes(role || "");
+  const showResponse = receiving && !!role && role !== "auditor" && !letter.body_hidden;
+  const showSide = showRouting || showStatusPanel;
 
   return (
     <MainLayout title="Letter Details" subtitle={letter.reference_number}>
@@ -176,6 +166,55 @@ export default function LetterDetailPage() {
         </p>
       ) : null}
 
+      <p className="mb-6 rounded-xl border border-[#36A372]/30 bg-[#E8F6EF] px-4 py-3 text-sm text-[#1C1917]">
+        {nextFor(letter, role, receiving)}
+      </p>
+
+      {showRouting && !["routed", "in_review", "actioned", "closed"].includes(letter.status) ? (
+        <div className="mb-6 rounded-xl border border-gray-200 bg-white p-5">
+          <h3 className="font-semibold text-gray-900">Send this letter to a department</h3>
+          <p className="mt-1 text-sm text-gray-600">
+            The organization admin and the registry both do this. It sets the reply time and puts the letter on that desk.
+          </p>
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
+            <label className="block flex-1 text-sm">
+              Department
+              <select
+                value={routeDept}
+                onChange={(e) => setRouteDept(e.target.value ? Number(e.target.value) : "")}
+                className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm"
+              >
+                <option value="">Select…</option>
+                {depts.map((dept) => (
+                  <option key={dept.id} value={dept.id}>
+                    {dept.name}
+                    {dept.id === letter.suggested_department_id ? " (suggested)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => routeDept && handleRoute(Number(routeDept))}
+              disabled={reviewing || !routeDept}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#36A372] px-4 font-medium text-white disabled:opacity-50"
+            >
+              <AppIcon icon={Send} size={16} className="text-white" />
+              {reviewing ? "Sending…" : "Send to this department"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="mb-6">
+        <LetterDocument
+          letterId={letter.id}
+          filename={letter.original_filename}
+          hidden={!!letter.body_hidden}
+          extractedText={letter.extracted_text}
+        />
+      </div>
+
       <div className="mb-6">
         <LetterJourney
           letterId={letter.id}
@@ -186,7 +225,7 @@ export default function LetterDetailPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className={`space-y-6 ${canManage ? "lg:col-span-2" : "lg:col-span-3"}`}>
+        <div className={`space-y-6 ${showSide ? "lg:col-span-2" : "lg:col-span-3"}`}>
           <div className="rounded-xl border border-gray-200 bg-white p-6">
             <div className="mb-5 flex items-center gap-2">
               <AppIcon icon={Brain} size={20} />
@@ -265,104 +304,19 @@ export default function LetterDetailPage() {
             ) : null}
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-white p-6">
-            <div className="mb-4 flex items-center gap-2">
-              <AppIcon icon={FileText} size={20} />
-              <h3 className="font-semibold text-gray-900">
-                Extracted Text (OCR)
-              </h3>
-            </div>
-            {letter.body_hidden ? (
-              <p className="rounded-lg bg-[#F0EBE9] px-4 py-6 text-sm text-[#1C1917]">
-                The extracted text is hidden for this account.
-              </p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-4 text-sm text-gray-700">
-                {letter.extracted_text || "No text extracted."}
-              </div>
-            )}
-          </div>
-
-          {canManage && !letter.body_hidden ? <ResponsePanel letterId={letter.id} /> : null}
+          {showResponse ? <ResponsePanel letterId={letter.id} /> : null}
 
           <LetterTimeline letterId={letter.id} />
         </div>
 
-        {canManage ? <div className="space-y-6">
-          <div className="rounded-xl border border-gray-200 bg-white p-6">
-            <h3 className="mb-4 font-semibold text-gray-900">
-              Routing Actions
-            </h3>
-            {["routed", "in_review", "actioned", "closed"].includes(letter.status) ? (
-              <div className="py-4 text-center">
-                <AppIcon icon={CircleCheck} size={28} className="mx-auto" />
-                <p className="mt-3 font-medium text-gray-900">Letter Routed</p>
-                <p className="mt-1 text-sm text-gray-500">
-                  To: {letter.confirmed_department || "—"}
-                </p>
-                {letter.routed_at && (
-                  <p className="mt-2 text-xs text-gray-400">
-                    {formatDate(letter.routed_at)}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <>
-                <button
-                  onClick={handleAutoRoute}
-                  disabled={reviewing || !letter.suggested_department_id}
-                  className="mb-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#36A372] py-2.5 font-medium text-white disabled:opacity-50"
-                >
-                  <AppIcon icon={Send} size={16} className="text-white" />
-                  Accept AI Suggestion & Route
-                </button>
-                <p className="my-4 text-center text-xs text-gray-500">
-                  OR Human Review
-                </p>
-                <div className="space-y-3">
-                  <input
-                    value={finalDept}
-                    onChange={(e) => setFinalDept(e.target.value)}
-                    placeholder="Final department"
-                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  />
-                  <input
-                    value={finalRecipient}
-                    onChange={(e) => setFinalRecipient(e.target.value)}
-                    placeholder="Final recipient"
-                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  />
-                  <input
-                    value={checkedBy}
-                    onChange={(e) => setCheckedBy(e.target.value)}
-                    placeholder="Reviewed by"
-                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  />
-                  <textarea
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Notes"
-                    rows={3}
-                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  />
-                  <button
-                    onClick={handleHumanReview}
-                    disabled={reviewing}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#36A372] py-2.5 font-medium text-[#36A372] disabled:opacity-50"
-                  >
-                    <AppIcon icon={UserRoundCheck} size={16} />
-                    Confirm & Route
-                  </button>
-                </div>
-              </>
-            )}
+        {showStatusPanel ? (
+          <div className="space-y-6">
+            <StatusActions letter={letter} onUpdated={setLetter} />
           </div>
-
-          <StatusActions letter={letter} onUpdated={setLetter} />
-        </div> : null}
+        ) : null}
       </div>
 
-      {canManage && ["routed", "in_review", "actioned", "pending_review"].includes(letter.status) && (
+      {showReroute && !!letter.confirmed_department_id && ["routed", "in_review", "actioned"].includes(letter.status) && (
         <div className="mt-6">
           <ReroutePanel
             letterId={letter.id}
@@ -374,6 +328,144 @@ export default function LetterDetailPage() {
         </div>
       )}
     </MainLayout>
+  );
+}
+
+function nextFor(letter: Letter, role: string | undefined, receiving: boolean) {
+  if (letter.body_hidden) {
+    return "You can see the cover only. The registry, the head, and the department it is routed to can open the letter itself.";
+  }
+  if (!receiving) {
+    return "You sent this letter. The receiving office can open the original file and the extracted text. Their registry confirms the department.";
+  }
+  if (letter.status === "pending_review") {
+    if (role === "org_admin" || role === "org_head" || role === "registrar") {
+      return letter.suggested_department
+        ? `The letter pages are below. Send it to ${letter.suggested_department}, or choose another department. That sets the reply time.`
+        : "The letter pages are below. No department matched on its own. Choose a department above, then send it. That sets the reply time.";
+    }
+    return "The registry confirms the department next.";
+  }
+  if (letter.status === "routed" || letter.status === "in_review") {
+    if (role === "officer" || role === "department_head") {
+      return "This letter is on your desk. Read it and record a response. If your name is on the approval path, decide it above.";
+    }
+    if (role === "org_head") {
+      return "The department has the letter. Assign the approval path if it is not set. The named people then decide in order.";
+    }
+    return `The letter is with ${letter.confirmed_department || "the department"}. They read it and record the response.`;
+  }
+  if (letter.status === "actioned") return "The work is recorded. Close the letter when nothing else is required.";
+  if (letter.status === "closed") return "This letter is closed.";
+  return "The path above shows who acts next.";
+}
+
+function LetterDocument({
+  letterId,
+  filename,
+  hidden,
+  extractedText,
+}: {
+  letterId: number;
+  filename?: string;
+  hidden: boolean;
+  extractedText?: string;
+}) {
+  const [pages, setPages] = useState<string[]>([]);
+  const [failed, setFailed] = useState("");
+  const [fileError, setFileError] = useState("");
+
+  useEffect(() => {
+    if (hidden) return;
+    const urls: string[] = [];
+    let cancelled = false;
+    letterApi
+      .preview(letterId)
+      .then(async (res) => {
+        if (cancelled) return;
+        const count = res.data.pages || 0;
+        const loaded: string[] = [];
+        for (let page = 1; page <= count; page += 1) {
+          const image = await letterApi.previewPage(letterId, page);
+          if (cancelled) return;
+          const url = URL.createObjectURL(image.data);
+          urls.push(url);
+          loaded.push(url);
+        }
+        if (!cancelled) setPages(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed("The original letter could not be opened.");
+      });
+    return () => {
+      cancelled = true;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [letterId, hidden]);
+
+  async function downloadOriginal() {
+    setFileError("");
+    try {
+      const res = await letterApi.file(letterId);
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename || "letter";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setFileError("Could not download the original file.");
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white p-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <AppIcon icon={FileText} size={20} />
+          <h3 className="font-semibold text-gray-900">Letter as it was sent</h3>
+        </div>
+        {hidden ? null : (
+          <button
+            type="button"
+            onClick={downloadOriginal}
+            className="inline-flex h-10 items-center rounded-lg border border-gray-300 bg-white px-3 text-sm font-medium text-gray-800"
+          >
+            Download original file
+          </button>
+        )}
+      </div>
+      {fileError ? <p className="mb-3 text-sm text-red-700">{fileError}</p> : null}
+      {hidden ? (
+        <p className="rounded-lg bg-[#F0EBE9] px-4 py-6 text-sm text-[#1C1917]">
+          The letter file and the extracted text are hidden for this account.
+        </p>
+      ) : failed ? (
+        <p className="rounded-lg bg-[#F0EBE9] px-4 py-6 text-sm text-[#1C1917]">{failed}</p>
+      ) : pages.length === 0 ? (
+        <p className="rounded-lg bg-gray-50 px-4 py-6 text-sm text-gray-500">Opening the letter pages…</p>
+      ) : (
+        <div className="max-h-[70vh] space-y-4 overflow-y-auto">
+          {pages.map((url, index) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={url}
+              src={url}
+              alt={`${filename || "Letter"} page ${index + 1}`}
+              className="w-full rounded-lg border border-gray-200"
+            />
+          ))}
+        </div>
+      )}
+      {hidden ? null : (
+        <details className="mt-6">
+          <summary className="cursor-pointer text-sm font-semibold text-gray-900">Extracted text</summary>
+          <div className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-gray-50 p-4 text-sm text-gray-700">
+            {extractedText || "No text extracted."}
+          </div>
+        </details>
+      )}
+    </div>
   );
 }
 
