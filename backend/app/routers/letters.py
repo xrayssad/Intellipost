@@ -118,7 +118,7 @@ def _record_confidential_open(db, user, letter):
     db.commit()
 
 @router.post('/upload')
-async def upload_letter(background: BackgroundTasks, file: UploadFile=File(...), confidential: str=Form('false'), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
+async def upload_letter(file: UploadFile=File(...), confidential: str=Form('false'), db: Session=Depends(get_db), user: User=Depends(get_current_user)):
     if user.role.value != 'registrar':
         raise HTTPException(403, 'The registry uploads letters into the office.')
     allowed = ['.pdf', '.jpg', '.jpeg', '.png', '.tiff', '.bmp']
@@ -131,15 +131,15 @@ async def upload_letter(background: BackgroundTasks, file: UploadFile=File(...),
     with open(path, 'wb') as f:
         f.write(await file.read())
     text = quick_text(path)
+    if not text:
+        text = await asyncio.to_thread(extract_text, path)
     secret = _flag(confidential)
     letter = Letter(institution_id=user.institution_id, source_institution_id=user.institution_id, uploaded_by=user.id, reference_number=ref, original_filename=file.filename, file_path=path, extracted_text=text or None, status=LetterStatus.pending_review, requires_human_check=True, is_confidential=secret)
     db.add(letter)
     db.commit()
     db.refresh(letter)
-    audit(db, user, 'upload_ocr', letter.id, {'confidential': True} if secret else {'filename': file.filename})
+    audit(db, user, 'upload_ocr', letter.id, {'confidential': True} if secret else {'filename': file.filename, 'characters': len(text or '')})
     db.commit()
-    if not text:
-        background.add_task(_read_saved_letter, letter.id, user.id, False)
     return _out(db, letter, user)
 
 def _store_upload(file: UploadFile):
