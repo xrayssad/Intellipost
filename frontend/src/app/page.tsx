@@ -32,7 +32,7 @@ export default function DashboardPage() {
     );
   }
   if (role === "super_admin") return <PlatformDashboard />;
-  return <OfficeDashboard />;
+  return <OfficeDashboard showReport={role === "org_head" || role === "auditor"} />;
 }
 
 function PlatformDashboard() {
@@ -71,7 +71,7 @@ function PlatformDashboard() {
   );
 }
 
-function OfficeDashboard() {
+function OfficeDashboard({ showReport }: { showReport: boolean }) {
   const [letters, setLetters] = useState<Letter[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -94,7 +94,7 @@ function OfficeDashboard() {
 
   return (
     <MainLayout title="Dashboard" subtitle="This organization’s letters">
-      <ReportBanner />
+      {showReport ? <ReportBanner /> : null}
       <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="Total Letters" value={stats.total} icon={Files} />
         <StatCard title="Pending Review" value={stats.pending} icon={Clock3} />

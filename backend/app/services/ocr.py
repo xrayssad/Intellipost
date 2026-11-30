@@ -1,5 +1,6 @@
 import os
 import re
+import subprocess
 import numpy as np
 from PIL import Image
 from pdf2image import convert_from_path
@@ -77,10 +78,29 @@ def extract_text_from_image(image_path: str) -> str:
         return ""
 
 
-def extract_text_from_pdf(pdf_path: str) -> str:
-    """Badilisha PDF -> images, kisha OCR kila ukurasa."""
+def _embedded_pdf_text(pdf_path: str) -> str:
+    """Read a PDF that already contains text. Scans return almost nothing."""
     try:
-        pages = convert_from_path(pdf_path, dpi=300)
+        result = subprocess.run(
+            ["pdftotext", "-layout", pdf_path, "-"],
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+def extract_text_from_pdf(pdf_path: str) -> str:
+    """Use the PDF's own text when it has one. Scan pages are read with OCR."""
+    embedded = _embedded_pdf_text(pdf_path)
+    if sum(ch.isalpha() for ch in embedded) >= 40:
+        return _clean_ocr_text(embedded)
+    try:
+        pages = convert_from_path(pdf_path, dpi=150)
         engine = _get_engine()
         texts = []
         for i, page in enumerate(pages):
@@ -98,6 +118,17 @@ def extract_text_from_pdf(pdf_path: str) -> str:
     except Exception as e:
         print(f"PDF OCR Error: {e}")
         return f"[PDF OCR failed: {e}]"
+
+
+def quick_text(file_path: str) -> str:
+    """Text that can be read without scanning the page. Empty for images and scans."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext != ".pdf":
+        return ""
+    embedded = _embedded_pdf_text(file_path)
+    if sum(ch.isalpha() for ch in embedded) < 40:
+        return ""
+    return _clean_ocr_text(embedded)
 
 
 def extract_text(file_path: str) -> str:

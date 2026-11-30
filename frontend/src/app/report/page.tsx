@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Download } from "lucide-react";
 import MainLayout from "@/components/layout/MainLayout";
 import { PlatformReport } from "@/components/platform/PlatformPanels";
@@ -29,7 +30,20 @@ export default function ReportPage() {
     );
   }
   if (role === "super_admin") return <PlatformReport />;
-  return <OfficeReport />;
+  if (role === "org_head" || role === "auditor") return <OfficeReport />;
+  return <ReportDenied />;
+}
+
+function ReportDenied() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/");
+  }, [router]);
+  return (
+    <MainLayout title="Report">
+      <p className="text-sm text-gray-500">This account does not receive the office report.</p>
+    </MainLayout>
+  );
 }
 
 function OfficeReport() {

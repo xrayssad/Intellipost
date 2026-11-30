@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { CircleCheck, Clock3, Files, TriangleAlert } from "lucide-react";
@@ -14,6 +14,14 @@ import { Letter } from "@/types/letter";
 type Dept = { id: number; name: string };
 
 export default function LettersPage() {
+  return (
+    <Suspense fallback={<MainLayout title="All letters"><p className="text-sm text-gray-500">Loading…</p></MainLayout>}>
+      <LettersScreen />
+    </Suspense>
+  );
+}
+
+function LettersScreen() {
   const searchParams = useSearchParams();
   const [letters, setLetters] = useState<Letter[]>([]);
   const [depts, setDepts] = useState<Dept[]>([]);

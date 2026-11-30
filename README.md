@@ -55,6 +55,20 @@ npm run dev
 
 The application is at `http://localhost:3000`. The API is at `http://localhost:8000`.
 
+## Hosted demo
+
+| Piece | Host |
+| --- | --- |
+| Next.js app | Vercel, root directory `frontend` |
+| FastAPI | Render, Blueprint in `render.yaml` |
+| PostgreSQL | Supabase |
+
+On Supabase, copy the **Session pooler** URI (host `pooler.supabase.com`, port `5432`). Put that value in Render as `DATABASE_URL`. Render cannot use the direct `db.<project>.supabase.co` host. Set `SEED_DEMO=1` on the first boot so the demo office is created once.
+
+On Vercel, set `NEXT_PUBLIC_API_URL` to `https://<render-service>.onrender.com/api/v1` before the production build. The browser calls Render directly.
+
+The free Render service sleeps. Open the API URL once before a demonstration so the process is awake. Uploaded scans live on that service disk and disappear when the instance is replaced.
+
 ## Local data
 
 `python seed.py`, run from `backend/` with the virtualenv active, drops every table and loads one sample office. It prints the local accounts when it finishes. Run it only on a database you can afford to lose.

@@ -42,10 +42,12 @@ ensure_letter_columns()
 
 app = FastAPI(title="IntelliPost API", version="1.0.0", redirect_slashes=False)
 app.add_middleware(KeepCollectionSlash)
+# The browser calls this API from the Vercel site with an Authorization header.
+# A wildcard origin cannot be combined with credentialed cookies.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )

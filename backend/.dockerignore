@@ -1,0 +1,11 @@
+venv
+.venv
+__pycache__
+*.py[cod]
+.env
+.env.*
+uploads
+app.backup.20260924_184618
+.deploy
+Dockerfile.vercel
+docker-entrypoint.sh

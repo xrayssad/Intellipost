@@ -79,6 +79,35 @@ export default function LetterDetailPage() {
     };
   }, [id]);
 
+  useEffect(() => {
+    if (!letter || letter.body_hidden) return;
+    if (letter.status !== "pending_review") return;
+    if (letter.classification_engine && letter.classification_engine !== "running") return;
+    let cancelled = false;
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - started > 120000) {
+        clearInterval(timer);
+        return;
+      }
+      try {
+        const res = await letterApi.get(id);
+        if (cancelled) return;
+        setLetter(res.data);
+        if (res.data.classification_engine) {
+          if (res.data.suggested_department_id) setRouteDept(res.data.suggested_department_id);
+          clearInterval(timer);
+        }
+      } catch {
+        /* keep waiting for the suggestion */
+      }
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [id, letter?.id, letter?.body_hidden, letter?.classification_engine, letter?.status]);
+
   const handleRoute = async (departmentId: number) => {
     if (!letter) return;
     setReviewing(true);
@@ -115,7 +144,7 @@ export default function LetterDetailPage() {
     letter.ai_confidence_score != null
       ? `${Math.round(letter.ai_confidence_score * 100)}%`
       : letter.confidence_score
-        ? `${(parseFloat(letter.confidence_score) * 100).toFixed(0)}%`
+        ? `${(parseFloat(String(letter.confidence_score)) * 100).toFixed(0)}%`
         : "—";
 
   const role = viewer?.role;
@@ -170,11 +199,15 @@ export default function LetterDetailPage() {
         {nextFor(letter, role, receiving)}
       </p>
 
+      {receiving && !letter.body_hidden ? (
+        <ClassificationPanel letter={letter} departments={depts} />
+      ) : null}
+
       {showRouting && !["routed", "in_review", "actioned", "closed"].includes(letter.status) ? (
         <div className="mb-6 rounded-xl border border-gray-200 bg-white p-5">
-          <h3 className="font-semibold text-gray-900">Send this letter to a department</h3>
+          <h3 className="font-semibold text-gray-900">Confirm the department</h3>
           <p className="mt-1 text-sm text-gray-600">
-            The organization admin and the registry both do this. It sets the reply time and puts the letter on that desk.
+            The suggestion above comes from the extracted text. The organization admin or the registry still chooses the department. That choice sets the reply time and puts the letter on that desk.
           </p>
           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
             <label className="block flex-1 text-sm">
@@ -278,30 +311,6 @@ export default function LetterDetailPage() {
             {letter.summary && !letter.body_hidden ? (
               <p className="mt-4 text-sm text-gray-800">{letter.summary}</p>
             ) : null}
-            {letter.ai_confidence_score != null && !letter.suggested_department_id ? (
-              <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
-                No department on this list matches the document. Choose one yourself, or return it.
-              </p>
-            ) : letter.requires_human_check ||
-            (letter.ai_confidence_score != null &&
-              letter.ai_confidence_score < 0.8) ? (
-              <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm font-medium text-[#1C1917]">
-                Human review required. AI suggests; a registrar confirms.
-              </p>
-            ) : null}
-            {!letter.body_hidden && (letter.routing_reason_sw || letter.routing_reason_en) ? (
-              <div className="mt-4 rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">
-                <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
-                  Sababu za usambazaji
-                </p>
-                <p className="mt-1">
-                  {letter.routing_reason_sw || letter.routing_reason_en}
-                </p>
-                {letter.routing_reason_en && letter.routing_reason_sw ? (
-                  <p className="mt-2 text-gray-600">{letter.routing_reason_en}</p>
-                ) : null}
-              </div>
-            ) : null}
           </div>
 
           {showResponse ? <ResponsePanel letterId={letter.id} /> : null}
@@ -331,6 +340,132 @@ export default function LetterDetailPage() {
   );
 }
 
+function ClassificationPanel({
+  letter,
+  departments,
+}: {
+  letter: Letter;
+  departments: { id: number; name: string }[];
+}) {
+  const waiting =
+    letter.status === "pending_review" &&
+    (!letter.classification_engine || letter.classification_engine === "running");
+  const skipped = !letter.classification_engine && letter.status !== "pending_review";
+  const evidence = letter.classification_evidence || [];
+  const confidence =
+    letter.ai_confidence_score != null ? `${Math.round(letter.ai_confidence_score * 100)}%` : "—";
+
+  return (
+    <section className="mb-6 rounded-xl border border-gray-200 bg-white p-5">
+      <div className="flex items-center gap-2">
+        <AppIcon icon={Brain} size={20} />
+        <h3 className="font-semibold text-gray-900">How this letter was classified</h3>
+      </div>
+      <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-gray-700">
+        <li>The file is read and its text is extracted.</li>
+        <li>That text is read for the action the sender is asking the office to take.</li>
+        <li>The action is compared with this organization&apos;s departments.</li>
+        <li>A department is suggested from phrases in the extracted text. A person still confirms it.</li>
+      </ol>
+
+      {waiting ? (
+        <p className="mt-4 rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm text-[#1C1917]">
+          Text is extracted. The department suggestion is still being prepared from that text.
+        </p>
+      ) : null}
+
+      {skipped ? (
+        <p className="mt-4 text-sm text-gray-600">
+          This letter was placed with a department directly, so no suggestion was prepared from the extracted text.
+        </p>
+      ) : null}
+
+      {letter.classification_engine && letter.classification_engine !== "running" ? (
+        <div className="mt-4 space-y-4">
+          <p className="text-sm text-gray-800">{engineExplanation(letter.classification_engine)}</p>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <InfoRow
+              label="Request found in the text"
+              value={letter.classification_purpose || letter.summary || "—"}
+              plain
+            />
+            <InfoRow label="Subject" value={letter.subject || "—"} />
+            <InfoRow
+              label="Suggested department"
+              value={letter.suggested_department || "No department matched"}
+            />
+            <InfoRow label="Confidence" value={confidence} />
+          </div>
+
+          {departments.length ? (
+            <p className="text-sm text-gray-700">
+              Departments compared: {departments.map((dept) => dept.name).join(", ")}.
+            </p>
+          ) : null}
+
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              Taken from the extracted text
+            </p>
+            {evidence.length ? (
+              <ul className="mt-2 space-y-2">
+                {evidence.map((phrase) => (
+                  <li key={phrase} className="rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-800">
+                    “{phrase}”
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-gray-600">
+                No exact phrase from the letter was kept with this suggestion.
+              </p>
+            )}
+          </div>
+
+          {letter.suggested_department ? (
+            <p className="text-sm text-gray-800">
+              Those details point to <span className="font-semibold">{letter.suggested_department}</span>
+              {letter.alternative_department
+                ? `. The next possibility was ${letter.alternative_department}, and it fits the extracted text less closely.`
+                : "."}
+            </p>
+          ) : (
+            <p className="rounded-lg bg-[#F0EBE9] px-3 py-2 text-sm text-[#1C1917]">
+              No department on this list matches the extracted text. Choose one yourself.
+            </p>
+          )}
+
+          {letter.routing_reason_sw || letter.routing_reason_en ? (
+            <div className="rounded-lg border border-gray-200 bg-[#F0EBE9] p-3 text-sm text-gray-800">
+              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+                Why this department
+              </p>
+              <p className="mt-1">{letter.routing_reason_sw || letter.routing_reason_en}</p>
+              {letter.routing_reason_en && letter.routing_reason_sw ? (
+                <p className="mt-2 text-gray-600">{letter.routing_reason_en}</p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function engineExplanation(engine: string) {
+  if (engine === "openrouter") {
+    return "A language model read the extracted text, named the action being requested, and matched that action to one department in this organization.";
+  }
+  if (engine === "rules") {
+    return "The language model was unavailable. The suggestion comes from words in the extracted text that match a department in this organization.";
+  }
+  if (engine === "failed") {
+    return "Classification did not finish. The extracted text is still available. Choose the department yourself.";
+  }
+  return "The extracted text was not enough to match a department. Choose one yourself.";
+}
+
 function nextFor(letter: Letter, role: string | undefined, receiving: boolean) {
   if (letter.body_hidden) {
     return "You can see the cover only. The registry, the head, and the department it is routed to can open the letter itself.";
@@ -340,9 +475,12 @@ function nextFor(letter: Letter, role: string | undefined, receiving: boolean) {
   }
   if (letter.status === "pending_review") {
     if (role === "org_admin" || role === "org_head" || role === "registrar") {
+      if (!letter.classification_engine || letter.classification_engine === "running") {
+        return "The letter text is extracted. A department suggestion is being prepared from that text. You confirm the department after the suggestion appears.";
+      }
       return letter.suggested_department
-        ? `The letter pages are below. Send it to ${letter.suggested_department}, or choose another department. That sets the reply time.`
-        : "The letter pages are below. No department matched on its own. Choose a department above, then send it. That sets the reply time.";
+        ? `Classification read the extracted text and suggests ${letter.suggested_department}. Confirm that department, or choose another. That sets the reply time.`
+        : "Classification read the extracted text and did not match a department. Choose one below, then send the letter. That sets the reply time.";
     }
     return "The registry confirms the department next.";
   }
@@ -469,11 +607,11 @@ function LetterDocument({
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({ label, value, plain }: { label: string; value: string; plain?: boolean }) {
   return (
     <div>
       <p className="text-xs text-gray-500">{label}</p>
-      <p className="mt-0.5 text-sm font-medium capitalize text-gray-900">
+      <p className={`mt-0.5 text-sm font-medium text-gray-900 ${plain ? "" : "capitalize"}`}>
         {value}
       </p>
     </div>

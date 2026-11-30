@@ -1,9 +1,29 @@
 from sqlalchemy import create_engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 from app.core.config import settings
 
-engine = create_engine(settings.DATABASE_URL)
+
+def _database_url(url: str) -> str:
+    """Accept Supabase URIs. The pooler host is the one Render can reach."""
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if "sslmode=" not in url and ("supabase.co" in url or "pooler.supabase.com" in url):
+        url += ("&" if "?" in url else "?") + "sslmode=require"
+    return url
+
+
+_url = _database_url(settings.DATABASE_URL)
+_engine_kwargs = {"pool_pre_ping": True}
+# Port 6543 is Supabase transaction mode: do not hold a SQLAlchemy pool open.
+if ":6543" in _url:
+    _engine_kwargs["poolclass"] = NullPool
+else:
+    _engine_kwargs["pool_size"] = 5
+    _engine_kwargs["max_overflow"] = 2
+
+engine = create_engine(_url, **_engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -30,6 +50,14 @@ def ensure_letter_columns():
         statements.append("ALTER TABLE letters ADD COLUMN routing_reason_en TEXT")
     if "classification_engine" not in present:
         statements.append("ALTER TABLE letters ADD COLUMN classification_engine VARCHAR(32)")
+    if "classification_purpose" not in present:
+        statements.append("ALTER TABLE letters ADD COLUMN classification_purpose TEXT")
+    if "classification_evidence" not in present:
+        statements.append("ALTER TABLE letters ADD COLUMN classification_evidence TEXT")
+    if "alternative_department_id" not in present:
+        statements.append(
+            "ALTER TABLE letters ADD COLUMN alternative_department_id INTEGER REFERENCES departments(id)"
+        )
     if "source_institution_id" not in present:
         statements.append("ALTER TABLE letters ADD COLUMN source_institution_id INTEGER REFERENCES institutions(id)")
     if "is_confidential" not in present:

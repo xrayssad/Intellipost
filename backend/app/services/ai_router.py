@@ -385,6 +385,7 @@ def _rules_analyze(text: str, departments: Optional[List[Dict[str, Any]]] = None
         engine="rules",
         alternative_department=alt,
         alternative_department_id=alt_id,
+        evidence_phrases=hits[:4],
     )
 
 

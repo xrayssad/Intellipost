@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   Bar,
   BarChart,
@@ -116,7 +117,20 @@ export default function AnalyticsPage() {
     );
   }
   if (role === "super_admin") return <PlatformAnalytics />;
-  return <OfficeAnalytics />;
+  if (role === "org_head" || role === "auditor") return <OfficeAnalytics />;
+  return <AnalyticsDenied />;
+}
+
+function AnalyticsDenied() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/");
+  }, [router]);
+  return (
+    <MainLayout title="Analytics">
+      <p className="text-sm text-gray-500">This account does not receive office analytics.</p>
+    </MainLayout>
+  );
 }
 
 function OfficeAnalytics() {

@@ -1,7 +1,6 @@
 import axios from "axios";
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 
 export const api = axios.create({ baseURL: API_BASE });
 
@@ -42,7 +41,7 @@ type ListParams = {
   department_id?: number;
   urgency?: string;
   q?: string;
-  box?: "sent" | "inbox";
+  box?: "sent" | "inbox" | "approvals" | "between";
   skip?: number;
   limit?: number;
 };

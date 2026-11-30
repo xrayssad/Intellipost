@@ -1,0 +1,21 @@
+# Render Blueprint. The database is Supabase; this service is only the API.
+services:
+  - type: web
+    name: intellipost-api
+    runtime: docker
+    region: frankfurt
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: SEED_DEMO
+        value: "1"
+      - key: UPLOAD_DIR
+        value: /app/uploads
+      - key: OPENROUTER_MODEL
+        value: openai/gpt-4o-mini

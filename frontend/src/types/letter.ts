@@ -24,6 +24,9 @@ export interface Letter {
   routing_reason_sw?: string;
   routing_reason_en?: string;
   classification_engine?: string;
+  classification_purpose?: string;
+  classification_evidence?: string[];
+  alternative_department?: string;
   source_institution?: string;
   source_institution_id?: number;
   receiving_institution?: string;
