@@ -617,7 +617,21 @@ def analyze_letter(
         )
     directory = build_routing_directory(departments or [], ministry)
     try:
-        return _openrouter_analyze(text, directory)
+        result = _openrouter_analyze(text, directory)
     except (urllib.error.URLError, TimeoutError, KeyError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
         print(f"OpenRouter classify fallback: {type(exc).__name__}")
         return _rules_analyze(text, departments)
+    if result.get("suggested_department_id"):
+        return result
+    rules = _rules_analyze(text, departments or [])
+    if not rules.get("suggested_department_id"):
+        return result
+    rules["routing_reason_en"] = (
+        "The language model left the department open. "
+        + rules["routing_reason_en"].replace(
+            "Rule fallback (OpenRouter unavailable) noticed these words: ",
+            "Office rules noticed these words: ",
+        )
+    )
+    rules["routing_reason_sw"] = "Mfumo wa lugha haujachagua idara. " + rules["routing_reason_sw"]
+    return rules
